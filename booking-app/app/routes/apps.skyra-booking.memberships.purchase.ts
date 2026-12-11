@@ -1,5 +1,5 @@
 import type { ActionFunctionArgs } from "react-router";
-import { bookingJson, bookingRequest } from "../services/booking-proxy.server";
+import { bookingJson, registeredBookingRequest } from "../services/booking-proxy.server";
 import { prepareMembershipCheckout } from "../services/membership-checkout.server";
 import {
   authenticatedStorefrontClient,
@@ -11,7 +11,7 @@ import { unauthenticated } from "../shopify.server";
 
 export const loader = () => bookingJson({ code: "METHOD_NOT_ALLOWED" }, 405);
 export const action = ({ request }: ActionFunctionArgs) =>
-  bookingRequest(request, (actor, input) =>
+  registeredBookingRequest(request, (actor, input) =>
     prepareMembershipCheckout(actor, input, async (domain) => ({
       admin: (await unauthenticated.admin(domain)).admin.graphql,
       storefront: authenticatedStorefrontClient(

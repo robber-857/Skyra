@@ -34,33 +34,25 @@ function accountUrl(config: unknown, origin = "http://127.0.0.1:9292") {
     .accountUrl();
 }
 test.each([
-  ["/account", "https://skyra-booking-dev.myshopify.com/account"],
-  ["/en/account", "https://skyra-booking-dev.myshopify.com/en/account"],
-  [
-    "https://shopify.com/102807240996/account?locale=en",
-    "https://shopify.com/102807240996/account?locale=en",
-  ],
-  ["javascript:alert(1)", "https://skyra-booking-dev.myshopify.com/account"],
-  [
-    "https://user:password@example.com/account",
-    "https://skyra-booking-dev.myshopify.com/account",
-  ],
+  "/account",
+  "/en/account",
+  "https://shopify.com/102807240996/account?locale=en",
+  "javascript:alert(1)",
+  "https://user:password@example.com/account",
+  undefined,
 ])(
-  "My account uses hosted routes without proxying authentication through localhost: %s",
-  (route, expected) => {
+  "Account checks registration on the hosted shop before following any account route: %s",
+  (route) => {
     expect(
       accountUrl({
         shopDomain: "skyra-booking-dev.myshopify.com",
         accountUrl: route,
       }),
-    ).toBe(expected);
+    ).toBe("https://skyra-booking-dev.myshopify.com/?skyra_account=1");
   },
 );
-test("missing route supports old extension config and missing domain supports a hosted storefront", () => {
-  expect(accountUrl({ shopDomain: "skyra-booking-dev.myshopify.com" })).toBe(
-    "https://skyra-booking-dev.myshopify.com/account",
-  );
+test("missing domain supports a hosted storefront", () => {
   expect(accountUrl({}, "https://skyrastudio.com.au")).toBe(
-    "https://skyrastudio.com.au/account",
+    "https://skyrastudio.com.au/?skyra_account=1",
   );
 });

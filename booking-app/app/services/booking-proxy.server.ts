@@ -1,3 +1,4 @@
+import { requireRegistration } from "./registration.server";
 import { z } from "zod";
 import db from "../db.server";
 import { authenticate } from "../shopify.server";
@@ -47,6 +48,7 @@ export async function bookingRequest(
   run: (actor: BookingActor, input: unknown) => Promise<unknown>,
   maxBodyLength = 2048,
   resolveMember = true,
+  enforceRegistration = false,
 ) {
   try {
     const actor = await proxyBookingActor(request);
@@ -69,7 +71,9 @@ export async function bookingRequest(
     const body = await request.text();
     if (body.length > maxBodyLength)
       return bookingJson({ code: "INVALID_REQUEST" }, 413);
-    const context = await familyRequestContext(actor, JSON.parse(body), resolveMember);
+    const input = JSON.parse(body);
+    if (enforceRegistration) await requireRegistration(actor);
+    const context = await familyRequestContext(actor, input, resolveMember);
     return bookingJson(await run(context.actor, context.input));
   } catch (error) {
     if (error instanceof DomainError)
@@ -95,4 +99,8 @@ export async function bookingRequest(
       503,
     );
   }
+}
+
+export function registeredBookingRequest(request: Request, run: Parameters<typeof bookingRequest>[1], maxBodyLength = 2048, resolveMember = true) {
+  return bookingRequest(request, run, maxBodyLength, resolveMember, true);
 }

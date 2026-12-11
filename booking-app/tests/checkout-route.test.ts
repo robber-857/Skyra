@@ -1,3 +1,4 @@
+vi.mock("../app/services/registration.server", () => ({ requireRegistration: vi.fn() }));
 import { beforeEach, expect, test, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   auth: vi.fn(),

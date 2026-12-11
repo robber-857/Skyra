@@ -1,3 +1,4 @@
+import { completeRegistration } from "../../shopify-theme/assets/skyra-registration.js";
 import bookingTerms from "../app/lib/booking-terms.json";
 import { passValidity, renewalChoice, renewalDescription, renewalTermsVersion } from "./pass-purchase-ui.js";
 import { storefrontLoginUrl } from "./storefront-login.js";
@@ -45,13 +46,17 @@ function mount(root) {
   const family = familyController(root);
   if (pending) family.restore(pending.familyMemberId || "");
 
-  async function request(path, body) {
+  async function request(path, body, retried = false) {
     const response = await fetch(base + "/memberships/" + path, {
       method: "POST", credentials: "same-origin", cache: "no-store", referrerPolicy: "no-referrer",
       headers: { "Content-Type": "application/json", Accept: "application/json", "X-Skyra-Booking": "1" },
       body: JSON.stringify({ ...body, ...(family.data() && family.id() ? { familyMemberId: family.id() } : {}) }), signal: AbortSignal.timeout(15000),
     });
     const data = await response.json();
+    if (response.status === 428 && data.code === "REGISTRATION_REQUIRED" && !retried) {
+      await completeRegistration(base);
+      return request(path, body, true);
+    }
     if (!response.ok) {
       const error = new Error(data.error || "We could not check your pass. Please try again.");
       error.code = data.code;

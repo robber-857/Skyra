@@ -1,3 +1,4 @@
+import { completeRegistration } from "../../shopify-theme/assets/skyra-registration.js";
 import { storefrontLoginUrl } from "./storefront-login.js";
 import { familyController } from "./family.js";
 
@@ -18,13 +19,17 @@ window.SkyraBookingAttempt = function (root) {
   let current, sessionId, generation = 0;
   const family = familyController(root);
   const terminal = data => !data.resultAvailable && ["EXPIRED", "RECOVERY"].includes(data.status);
-  async function request(path, body, selectedMember = family.data() ? family.id() : "") {
+  async function request(path, body, selectedMember = family.data() ? family.id() : "", retried = false) {
     const response = await fetch((root.dataset.proxyBase || "/apps/skyra-booking") + path, {
       method: "POST", credentials: "same-origin", cache: "no-store", referrerPolicy: "no-referrer",
       headers: { "Content-Type": "application/json", Accept: "application/json", "X-Skyra-Booking": "1" },
       body: JSON.stringify({ ...body, ...(selectedMember ? { familyMemberId: selectedMember } : {}) }), signal: AbortSignal.timeout(10000)
     });
     const data = await response.json();
+    if (response.status === 428 && data.code === "REGISTRATION_REQUIRED" && !retried) {
+      await completeRegistration(root.dataset.proxyBase);
+      return request(path, body, selectedMember, true);
+    }
     if (!response.ok) {
       const error = new Error(data.error || "We could not restore your booking. Please try again.");
       error.bookingError = true;
@@ -87,11 +92,7 @@ window.SkyraBookingAttempt = function (root) {
     },
     accountUrl() {
       const base = storefront.shopDomain ? 'https://' + storefront.shopDomain : window.location.origin;
-      const fallback = new URL('/account', base);
-      try {
-        const url = new URL(storefront.accountUrl || '/account', base);
-        return url.protocol === 'https:' && !url.username && !url.password ? url.href : fallback.href;
-      } catch { return fallback.href; }
+      return new URL("/?skyra_account=1", base).href;
     },
     loginUrl() {
       if (!current) return "";

@@ -251,6 +251,7 @@ function AccountPage() {
   const [profile, setProfile] = useState<Profile>(emptyProfile);
   const [draft, setDraft] = useState<Profile>(emptyProfile);
   const [busy, setBusy] = useState(false);
+  const [needsRegistration, setNeedsRegistration] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [avatarError, setAvatarError] = useState("");
@@ -277,6 +278,7 @@ function AccountPage() {
     try {
       const nextFamily = await request<Family>("/api/customer-family");
       if (run !== generation.current) return;
+      setNeedsRegistration(false);
       setFamily(nextFamily);
       if (familyMemberId && !nextFamily.members.some((member) => member.id === familyMemberId && member.relationship === "CHILD")) {
         setData(null); setProfile(emptyProfile); setDraft(emptyProfile);
@@ -355,6 +357,7 @@ function AccountPage() {
         }
       }
     } catch (caught) {
+      if (run === generation.current) setNeedsRegistration((caught as {code?: string})?.code === "REGISTRATION_REQUIRED");
       if (run === generation.current)
         setError(
           caught instanceof Error
@@ -610,6 +613,7 @@ function AccountPage() {
           {error && (
             <s-stack direction="block" gap="small">
               <s-banner tone="critical">{error}</s-banner>
+              {needsRegistration && bookingUrl && <s-button target="_blank" href={new URL("/?skyra_account=1", bookingUrl).href}>Complete registration</s-button>}
               <s-button disabled={busy} onClick={() => void load(view)}>
                 Refresh
               </s-button>

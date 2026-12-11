@@ -206,5 +206,24 @@
     {% if settings.quick_add or settings.mobile_quick_add %}
       {% render 'quick-add-modal' %}
     {% endif %}
+    {% if request.page_type == 'index' %}
+      <script type="module">
+        import { completeRegistration } from "{{ 'skyra-registration.js' | asset_url }}";
+        const stage = new URL(location.href).searchParams.get("skyra_account");
+        if (stage === "1" || stage === "return") {
+          try {
+            await completeRegistration();
+            location.replace({{ routes.account_url | json }});
+          } catch (error) {
+            if (error.code === "LOGIN_REQUIRED" && stage === "1") {
+              location.replace("/customer_authentication/login?return_to=" + encodeURIComponent("/?skyra_account=return"));
+            } else {
+              history.replaceState(null, "", "/");
+              window.alert(error.message);
+            }
+          }
+        }
+      </script>
+    {% endif %}
   </body>
 </html>

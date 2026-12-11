@@ -1,6 +1,6 @@
 import type { ActionFunctionArgs } from "react-router";
 import { DomainError } from "../lib/errors.server";
-import { bookingJson, bookingRequest } from "../services/booking-proxy.server";
+import { bookingJson, registeredBookingRequest } from "../services/booking-proxy.server";
 import { commerceCapabilities } from "../services/commerce-capabilities.server";
 import { prepareBookingCheckout } from "../services/booking-checkout.server";
 import {
@@ -13,7 +13,7 @@ import { unauthenticated } from "../shopify.server";
 
 export const loader = () => bookingJson({ code: "METHOD_NOT_ALLOWED" }, 405);
 export function action({ request }: ActionFunctionArgs) {
-  return bookingRequest(request, async (actor, input) => {
+  return registeredBookingRequest(request, async (actor, input) => {
     if (!actor.customerGid)
       throw new DomainError(
         "LOGIN_REQUIRED",

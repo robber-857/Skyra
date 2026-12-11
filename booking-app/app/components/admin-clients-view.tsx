@@ -60,9 +60,9 @@ export function AdminClientsView({
         >
           <h2 id="add-client-title">Add client</h2>
           <p className="muted">
-            Enter the client’s name and email. If this email already exists in
-            Shopify, their existing profile will be linked. An entered phone
-            number will also update their Shopify contact details.
+            Enter the client’s name, email and phone. We’ll link an existing
+            account by email. Only new registrations missing a phone number will
+            be updated.
           </p>
           <Form method="post" className="form-grid">
             <input type="hidden" name="intent" value="create" />
@@ -94,11 +94,12 @@ export function AdminClientsView({
               />
             </label>
             <label className="field">
-              Phone (optional)
+              Phone
               <input
                 name="phone"
                 type="tel"
                 autoComplete="tel"
+                required
                 placeholder="+61 412 345 678"
                 maxLength={40}
               />

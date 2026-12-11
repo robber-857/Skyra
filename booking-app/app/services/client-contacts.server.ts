@@ -15,6 +15,11 @@ const phoneInput = z
     "Enter a phone number with country code, for example +61 412 345 678.",
   );
 
+export const requiredPhone = phoneInput.refine(
+  (value) => !!value,
+  "Phone is required.",
+);
+
 const contactsQuery = `#graphql
   query ClientContacts($ids: [ID!]!) {
     nodes(ids: $ids) {
@@ -61,12 +66,12 @@ async function read(
 }
 async function activeShop(actor: Actor) {
   requireOperations(actor);
-  if (
-    !(await db.shop.findFirst({
-      where: { id: actor.shopId, status: "ACTIVE" },
-    }))
-  )
-    throw new DomainError("NOT_FOUND", "Studio not found.", 404);
+  const shop = await db.shop.findFirst({
+    where: { id: actor.shopId, status: "ACTIVE" },
+    select: { registrationRequiredFrom: true },
+  });
+  if (!shop) throw new DomainError("NOT_FOUND", "Studio not found.", 404);
+  return shop;
 }
 const values = (node: z.infer<typeof contact>) => ({
   shopifyName: [node.firstName, node.lastName].filter(Boolean).join(" ").trim(),
@@ -78,7 +83,7 @@ const values = (node: z.infer<typeof contact>) => ({
 export const findClientQuery = `#graphql
   query FindClient($query: String!) {
     customers(first: 100, query: $query) {
-      nodes { id firstName lastName defaultEmailAddress { emailAddress } defaultPhoneNumber { phoneNumber } }
+      nodes { id createdAt firstName lastName defaultEmailAddress { emailAddress } defaultPhoneNumber { phoneNumber } }
       pageInfo { hasNextPage }
     }
   }`;
@@ -103,13 +108,13 @@ export async function addAdminClient(
   graphql: GraphQL,
   raw: unknown,
 ) {
-  await activeShop(actor);
+  const shop = await activeShop(actor);
   const input = z
     .object({
       firstName: z.string().trim().min(1, "First name is required.").max(100),
       lastName: z.string().trim().max(100),
       email: z.string().trim().toLowerCase().email().max(254),
-      phone: phoneInput,
+      phone: requiredPhone,
     })
     .strict()
     .parse(raw);
@@ -119,7 +124,9 @@ export async function addAdminClient(
   const matches = z
     .object({
       customers: z.object({
-        nodes: z.array(contact),
+        nodes: z.array(
+          contact.extend({ createdAt: z.string().datetime({ offset: true }) }),
+        ),
         pageInfo: z.object({ hasNextPage: z.boolean() }),
       }),
     })
@@ -134,27 +141,22 @@ export async function addAdminClient(
       "DUPLICATE_CLIENT",
       "Multiple Shopify customers use this email. Resolve the duplicate customers in Shopify first.",
     );
-  let customer = exact[0];
-  const updatingPhone = !!customer;
+  const existing = exact[0];
+  let customer: z.infer<typeof contact> = existing;
   if (
-    !customer ||
-    (input.phone && input.phone !== customer.defaultPhoneNumber?.phoneNumber)
+    !existing ||
+    (!existing.defaultPhoneNumber?.phoneNumber &&
+      Date.parse(existing.createdAt) >= shop.registrationRequiredFrom.getTime())
   ) {
-    const operation = updatingPhone ? "customerUpdate" : "customerCreate";
-    const mutationInput = updatingPhone
-      ? { id: customer.id, phone: input.phone }
-      : {
-          firstName: input.firstName,
-          lastName: input.lastName,
-          email: input.email,
-          ...(input.phone ? { phone: input.phone } : {}),
-        };
+    const operation = existing ? "customerUpdate" : "customerCreate";
     let body;
     try {
       const response = await graphql(
-        updatingPhone ? updateClientMutation : createClientMutation,
+        existing ? updateClientMutation : createClientMutation,
         {
-          variables: { input: mutationInput },
+          variables: {
+            input: existing ? { id: existing.id, phone: input.phone } : input,
+          },
           signal: AbortSignal.timeout(8000),
         },
       );
@@ -182,8 +184,15 @@ export async function addAdminClient(
         payload.data[operation].userErrors.map((e) => e.message).join("; "),
       );
     }
-    if (!payload.data[operation].customer) throw unavailable();
-    customer = payload.data[operation].customer;
+    const saved = payload.data[operation].customer;
+    if (
+      !saved ||
+      saved.defaultPhoneNumber?.phoneNumber !== input.phone ||
+      saved.defaultEmailAddress?.emailAddress.toLowerCase() !== input.email ||
+      (existing && saved.id !== existing.id)
+    )
+      throw unavailable();
+    customer = saved;
   }
   try {
     return await db.customerProfile.upsert({

@@ -17,11 +17,13 @@ import {
 
 const actor = { role: "ADMIN" as const, shopId: "test-shop", actorId: "admin" };
 const newClient = {
+  phone: "+61412345678",
   firstName: "Mandy",
   lastName: "Wu",
   email: "mandy@example.com",
 };
 const customer = {
+  createdAt: "2026-12-01T00:00:00Z",
   id: "gid://shopify/Customer/123",
   firstName: "Mandy",
   lastName: "Wu",
@@ -63,7 +65,9 @@ test("adding a new client validates input, creates Shopify identity and surfaces
       }),
     )
     .mockResolvedValueOnce(
-      Response.json({ data: { customerCreate: { customer, userErrors: [] } } }),
+      Response.json({
+        data: { customerCreate: { customer: withPhone, userErrors: [] } },
+      }),
     );
   await addAdminClient(actor, graphql, newClient);
   expect(graphql.mock.calls[1][1].variables.input).toEqual(newClient);
@@ -97,7 +101,10 @@ test("adding a new client validates input, creates Shopify identity and surfaces
 });
 beforeEach(() => {
   vi.clearAllMocks();
-  storage.shop.findFirst.mockResolvedValue({ id: actor.shopId });
+  storage.shop.findFirst.mockResolvedValue({
+    id: actor.shopId,
+    registrationRequiredFrom: new Date("2026-12-11T00:00:00Z"),
+  });
   storage.customerProfile.upsert.mockResolvedValue({});
 });
 
@@ -223,37 +230,25 @@ test("new client phone is normalized, sent to Shopify and cached from its respon
   expect(write.update.phone).toBe("+61412345678");
 });
 
-test("existing client phone is updated without recreating the customer", async () => {
-  const graphql = vi
-    .fn()
-    .mockResolvedValueOnce(lookup([customer]))
-    .mockResolvedValueOnce(
-      Response.json({
-        data: { customerUpdate: { customer: withPhone, userErrors: [] } },
-      }),
-    );
-  await addAdminClient(actor, graphql, { ...newClient, phone: "+61412345678" });
-  expect(graphql.mock.calls[1][0]).toContain("customerUpdate");
-  expect(graphql.mock.calls[1][1].variables.input).toEqual({
-    id: customer.id,
-    phone: "+61412345678",
-  });
+test.each(["", "  ", "().-", undefined])(
+  "missing phone %s cannot register",
+  async (phone) => {
+    const graphql = vi.fn();
+    await expect(
+      addAdminClient(actor, graphql, { ...newClient, phone }),
+    ).rejects.toThrow("Phone is required");
+    expect(graphql).not.toHaveBeenCalled();
+  },
+);
+
+test("different phone never replaces an existing number on registration", async () => {
+  const graphql = vi.fn().mockResolvedValueOnce(lookup([withPhone]));
+  await addAdminClient(actor, graphql, { ...newClient, phone: "+61433333333" });
+  expect(graphql).toHaveBeenCalledTimes(1);
   expect(storage.customerProfile.upsert.mock.calls[0][0].update.phone).toBe(
     "+61412345678",
   );
 });
-
-test.each(["", "+61 412 345 678"])(
-  "blank or unchanged phone preserves the existing number (%s)",
-  async (phone) => {
-    const graphql = vi.fn().mockResolvedValueOnce(lookup([withPhone]));
-    await addAdminClient(actor, graphql, { ...newClient, phone });
-    expect(graphql).toHaveBeenCalledTimes(1);
-    expect(storage.customerProfile.upsert.mock.calls[0][0].update.phone).toBe(
-      "+61412345678",
-    );
-  },
-);
 
 test("invalid phone is rejected before any Shopify request", async () => {
   const graphql = vi.fn();
@@ -267,11 +262,11 @@ test("invalid phone is rejected before any Shopify request", async () => {
 test("Shopify rejects a duplicate phone without overwriting the local contact", async () => {
   const graphql = vi
     .fn()
-    .mockResolvedValueOnce(lookup([customer]))
+    .mockResolvedValueOnce(lookup([]))
     .mockResolvedValueOnce(
       Response.json({
         data: {
-          customerUpdate: {
+          customerCreate: {
             customer: null,
             userErrors: [{ message: "Phone has already been taken" }],
           },
@@ -330,13 +325,11 @@ test("edit loads separate Shopify names and the local preferred name", async () 
 test("edit saves to the existing Shopify identity then updates the scoped local profile", async () => {
   storage.customerProfile.findFirst.mockResolvedValue(storedProfile);
   storage.customerProfile.updateMany.mockResolvedValue({ count: 1 });
-  const graphql = vi
-    .fn()
-    .mockResolvedValue(
-      Response.json({
-        data: { customerUpdate: { customer: withPhone, userErrors: [] } },
-      }),
-    );
+  const graphql = vi.fn().mockResolvedValue(
+    Response.json({
+      data: { customerUpdate: { customer: withPhone, userErrors: [] } },
+    }),
+  );
   await updateAdminClient(actor, graphql, profileId, edits);
   expect(graphql.mock.calls[0][1].variables.input).toEqual({
     ...newClient,
@@ -389,18 +382,16 @@ test("edit rejects other shops and coaches before accessing Shopify", async () =
 
 test("edit surfaces Shopify errors without changing the local profile", async () => {
   storage.customerProfile.findFirst.mockResolvedValue(storedProfile);
-  const graphql = vi
-    .fn()
-    .mockResolvedValue(
-      Response.json({
-        data: {
-          customerUpdate: {
-            customer: null,
-            userErrors: [{ message: "Email has already been taken" }],
-          },
+  const graphql = vi.fn().mockResolvedValue(
+    Response.json({
+      data: {
+        customerUpdate: {
+          customer: null,
+          userErrors: [{ message: "Email has already been taken" }],
         },
-      }),
-    );
+      },
+    }),
+  );
   await expect(
     updateAdminClient(actor, graphql, profileId, edits),
   ).rejects.toThrow("Email has already been taken");
@@ -409,13 +400,11 @@ test("edit surfaces Shopify errors without changing the local profile", async ()
 
 test("edit validates fields and reports partial save failure", async () => {
   storage.customerProfile.findFirst.mockResolvedValue(storedProfile);
-  const graphql = vi
-    .fn()
-    .mockResolvedValue(
-      Response.json({
-        data: { customerUpdate: { customer: withPhone, userErrors: [] } },
-      }),
-    );
+  const graphql = vi.fn().mockResolvedValue(
+    Response.json({
+      data: { customerUpdate: { customer: withPhone, userErrors: [] } },
+    }),
+  );
   await expect(
     updateAdminClient(actor, graphql, profileId, {
       ...edits,
@@ -430,3 +419,31 @@ test("edit validates fields and reports partial save failure", async () => {
     updateAdminClient(actor, graphql, profileId, edits),
   ).rejects.toMatchObject({ code: "CLIENT_SAVE_FAILED" });
 });
+
+test("front desk can finish a new email-only registration without changing the name", async () => {
+  const graphql = vi
+    .fn()
+    .mockResolvedValueOnce(
+      lookup([{ ...customer, createdAt: "2026-12-11T01:00:00Z" }]),
+    )
+    .mockResolvedValueOnce(
+      Response.json({
+        data: { customerUpdate: { customer: withPhone, userErrors: [] } },
+      }),
+    );
+  await addAdminClient(actor, graphql, newClient);
+  expect(graphql.mock.calls[1][1].variables.input).toEqual({
+    id: customer.id,
+    phone: newClient.phone,
+  });
+});
+test.each(["", "  ", undefined])(
+  "missing email %s cannot register",
+  async (email) => {
+    const graphql = vi.fn();
+    await expect(
+      addAdminClient(actor, graphql, { ...newClient, email }),
+    ).rejects.toThrow();
+    expect(graphql).not.toHaveBeenCalled();
+  },
+);

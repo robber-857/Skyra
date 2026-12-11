@@ -31,6 +31,7 @@ model Shop {
   id              String    @id @default(uuid()) @db.Uuid
   domain          String    @unique
   timezone        String    @default("Australia/Sydney")
+  registrationRequiredFrom DateTime @default(now()) @db.Timestamptz
   operationsEmail String?
   status          String    @default("ACTIVE")
   rules           Json      @default("{}")
