@@ -61,7 +61,7 @@
       endcase
     endif
   %}
-  <body class="page-width-{{ settings.page_width }} card-hover-effect-{{ settings.card_hover_effect }}{% if is_skyra_custom_template %} skyra-custom-template{% endif %}">
+  <body class="page-width-{{ settings.page_width }} card-hover-effect-{{ settings.card_hover_effect }}{% if is_skyra_custom_template %} skyra-custom-template{% endif %}"{% if is_skyra_custom_template %} data-skyra-navigation-version="2026-09-18"{% endif %}>
     {% render 'skip-to-content-link', href: '#MainContent', text: 'accessibility.skip_to_text' %}
 
     {% render 'chat-drawer' %}
