@@ -54,7 +54,20 @@ export async function action({ request }: ActionFunctionArgs) {
   const form = await request.formData();
   try {
     if (form.get("intent") === "add") {
-      const sessions = await addSessions(actor, Object.fromEntries(form));
+      const fields = Object.fromEntries(form);
+      if (fields.mode === "completed" && fields.confirmed !== "on")
+        return { error: "Confirm that the class took place before saving." };
+      const sessions = await addSessions(actor, fields);
+      if (fields.mode === "completed") {
+        const session = sessions[0];
+        const when = DateTime.fromJSDate(session.startsAt, {
+          zone: session.timezone,
+        }).toFormat("ccc d LLL yyyy, h:mm a");
+        return {
+          completedId: session.id,
+          message: `Completed session saved for ${when}. No students added or credits used.`,
+        };
+      }
       return { message: sessions.length + " draft session(s) saved." };
     }
     if (form.get("intent") === "update") {
@@ -105,8 +118,11 @@ export default function Schedule() {
   const data = useLoaderData<typeof loader>();
   const result = useActionData<typeof action>();
   const busy = useNavigation().state !== "idle";
-  const [open, setOpen] = useState(false);
+  const [mode, setMode] = useState<"draft" | "completed" | null>(null);
+  const past = mode === "completed";
   const [serviceId, setServiceId] = useState("");
+  const [coachId, setCoachId] = useState("");
+  const [startInput, setStartInput] = useState<string>();
   const [editingId, setEditingId] = useState<string | null>(data.editId);
   const [editServiceId, setEditServiceId] = useState(
     data.sessions.find((session) => session.id === data.editId)?.serviceId ||
@@ -141,6 +157,9 @@ export default function Schedule() {
       .filter(Boolean)
       .join(" · ");
   const selected = data.services.find((x) => x.id === serviceId);
+  const zone =
+    data.locations.find((location) => location.id === selected?.locationId)
+      ?.timezone || data.timezone;
   const coachIds = selected?.coaches.map((x) => x.coachId) || [];
   const editing = data.sessions.find((x) => x.id === editingId);
   const editService = data.services.find((x) => x.id === editServiceId);
@@ -158,6 +177,9 @@ export default function Schedule() {
       : date > SCHEDULE_MAX_DATE
         ? SCHEDULE_MAX_DATE
         : date;
+  const startValue =
+    startInput ?? (past ? "" : `${dateWithinRange(data.week)}T10:00`);
+  const start = DateTime.fromISO(startValue, { zone });
   const days = Array.from({ length: 7 }, (_, index) =>
     week.plus({ days: index }),
   );
@@ -168,6 +190,9 @@ export default function Schedule() {
   const published = data.sessions.filter(
     (x) => x.status === "PUBLISHED",
   ).length;
+  const completed = data.sessions.filter(
+    (x) => x.status === "COMPLETED",
+  ).length;
 
   const localStart = (value: Date | string, zone = data.timezone) =>
     DateTime.fromJSDate(new Date(value), { zone });
@@ -176,7 +201,7 @@ export default function Schedule() {
     const start = localStart(session.startsAt, session.timezone);
     return (
       <Link
-        className={`calendar-event ${session.status === "DRAFT" ? "draft" : "published"}`}
+        className={`calendar-event ${session.status.toLowerCase()}`}
         to={`/app/schedule/${session.id}`}
         aria-label={`View details for ${session.service.name}, ${start.toFormat("cccc h:mm a")}`}
       >
@@ -212,12 +237,169 @@ export default function Schedule() {
           className="primary"
           onClick={() => {
             setEditingId(null);
-            setOpen(true);
+            setMode("draft");
           }}
         >
           Add session
         </button>
       </header>
+
+      {mode && (
+        <section className="panel schedule-editor">
+          <h2>New session</h2>
+          <div className="tabs" role="group" aria-label="Session type">
+            <button
+              type="button"
+              aria-pressed={!past}
+              onClick={() => setMode("draft")}
+            >
+              Upcoming session
+            </button>
+            <button
+              type="button"
+              aria-pressed={past}
+              onClick={() => setMode("completed")}
+            >
+              Past session
+            </button>
+          </div>
+          <p className="muted">
+            {past
+              ? "Save one class that has already ended. Completed sessions can’t be booked, edited or deleted."
+              : "Save a future class as a draft, then publish it when ready."}
+          </p>
+          {readyServices.length === 0 && (
+            <p className="muted">
+              No classes are ready to schedule yet.{" "}
+              <Link to="/app/catalog">
+                Assign coaches and confirm prices in Classes &amp; Passes.
+              </Link>
+            </p>
+          )}
+          <Form method="post">
+            <input type="hidden" name="intent" value="add" />
+            <input type="hidden" name="mode" value={mode} />
+            <input type="hidden" name="requestId" value={data.requestId} />
+            <div className="form-grid">
+              <Field label="Class">
+                <select
+                  name="serviceId"
+                  required
+                  value={serviceId}
+                  onChange={(event) => {
+                    setServiceId(event.target.value);
+                    setCoachId("");
+                  }}
+                >
+                  <option value="">Choose a class</option>
+                  {readyServices.map((service) => (
+                    <option key={service.id} value={service.id}>
+                      {service.name} ·{" "}
+                      {service.kind === "APPOINTMENT"
+                        ? "Private"
+                        : service.kind === "COURSE"
+                          ? "Workshop"
+                          : "Group"}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+              <Field label="Coach">
+                <select
+                  name="coachId"
+                  required
+                  value={coachId}
+                  onChange={(event) => setCoachId(event.target.value)}
+                >
+                  <option value="">Choose an eligible coach</option>
+                  {data.coaches
+                    .filter(
+                      (coach) =>
+                        coach.status === "ACTIVE" &&
+                        coachIds.includes(coach.id),
+                    )
+                    .map((coach) => (
+                      <option key={coach.id} value={coach.id}>
+                        {coach.name}
+                      </option>
+                    ))}
+                </select>
+              </Field>
+              <Field label={`Date and start time (${zone})`}>
+                <input
+                  type="datetime-local"
+                  name="localStart"
+                  min={SCHEDULE_MIN_LOCAL_START}
+                  max={SCHEDULE_MAX_LOCAL_START}
+                  required
+                  value={startValue}
+                  onChange={(event) => setStartInput(event.target.value)}
+                />
+                {past && selected && start.isValid && (
+                  <small>
+                    {selected.durationMin} min · Ends{" "}
+                    {start
+                      .plus({ minutes: selected.durationMin })
+                      .toFormat("ccc d LLL, h:mm a")}
+                  </small>
+                )}
+              </Field>
+              {past ? (
+                <label className="booking-confirm-check">
+                  <input
+                    key={`${serviceId}:${coachId}:${startValue}:${data.requestId}`}
+                    type="checkbox"
+                    name="confirmed"
+                    required
+                  />
+                  I confirm this class took place. Saving it won’t use any
+                  credits or send notifications.
+                </label>
+              ) : (
+                <Field label="Repeat weekly">
+                  <select name="weeks" defaultValue="1">
+                    <option value="1">This session only</option>
+                    <option value="4">4 weeks</option>
+                    <option value="8">8 weeks</option>
+                    <option value="13">13 weeks</option>
+                  </select>
+                </Field>
+              )}
+            </div>
+            <div className="actions">
+              <button
+                className="primary"
+                disabled={busy || readyServices.length === 0}
+              >
+                {past ? "Save completed session" : "Save draft"}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMode(null);
+                  setStartInput(undefined);
+                  setCoachId("");
+                }}
+              >
+                Close
+              </button>
+            </div>
+          </Form>
+        </section>
+      )}
+
+      {result && "completedId" in result ? (
+        <p role="status" className="feedback">
+          {result.message}{" "}
+          <Link to={`/app/schedule/${result.completedId}`}>View session</Link>
+          <br />
+          To use one credit, open the student’s profile in{" "}
+          <Link to="/app/clients">Clients</Link> and choose{" "}
+          <strong>Record past attendance</strong>.
+        </p>
+      ) : (
+        <Feedback result={result} />
+      )}
 
       <section
         className="schedule-purpose"
@@ -323,7 +505,6 @@ export default function Schedule() {
         </div>
       </div>
 
-      <Feedback result={result} />
       {result &&
         "skipped" in result &&
         result.skipped &&
@@ -358,7 +539,9 @@ export default function Schedule() {
               {week.plus({ days: 6 }).toFormat("d MMM yyyy")}
             </h2>
             <p className="muted">
-              {published} published · {drafts} draft · Click a class for details
+              {published} published · {drafts} draft
+              {completed > 0 && ` · ${completed} completed`} · Click a class for
+              details
             </p>
           </div>
           {coachFilter && (
@@ -572,97 +755,6 @@ export default function Schedule() {
               busy={busy}
             />
           )}
-        </section>
-      )}
-
-      {open && (
-        <section className="panel schedule-editor">
-          <h2>New session</h2>
-          {readyServices.length === 0 && (
-            <p className="muted">
-              No classes are ready to schedule yet.{" "}
-              <Link to="/app/catalog">
-                Assign coaches and confirm prices in Classes &amp; Passes.
-              </Link>
-            </p>
-          )}
-          <Form method="post">
-            <input type="hidden" name="intent" value="add" />
-            <input type="hidden" name="requestId" value={data.requestId} />
-            <div className="form-grid">
-              <Field label="Class">
-                <select
-                  name="serviceId"
-                  required
-                  value={serviceId}
-                  onChange={(event) => setServiceId(event.target.value)}
-                >
-                  <option value="">Choose a class</option>
-                  {readyServices.map((service) => (
-                    <option key={service.id} value={service.id}>
-                      {service.name} ·{" "}
-                      {service.kind === "APPOINTMENT"
-                        ? "Private"
-                        : service.kind === "COURSE"
-                          ? "Workshop"
-                          : "Group"}
-                    </option>
-                  ))}
-                </select>
-              </Field>
-              <Field label="Coach">
-                <select name="coachId" required key={serviceId} defaultValue="">
-                  <option value="">Choose an eligible coach</option>
-                  {data.coaches
-                    .filter(
-                      (coach) =>
-                        coach.status === "ACTIVE" &&
-                        coachIds.includes(coach.id),
-                    )
-                    .map((coach) => (
-                      <option key={coach.id} value={coach.id}>
-                        {coach.name}
-                      </option>
-                    ))}
-                </select>
-              </Field>
-              <Field
-                label={`Date and start time (${
-                  data.locations.find(
-                    (location) => location.id === selected?.locationId,
-                  )?.timezone || data.timezone
-                })`}
-              >
-                <input
-                  type="datetime-local"
-                  name="localStart"
-                  min={SCHEDULE_MIN_LOCAL_START}
-                  max={SCHEDULE_MAX_LOCAL_START}
-                  required
-                  defaultValue={`${dateWithinRange(data.week)}T10:00`}
-                />
-              </Field>
-              <Field label="Repeat weekly">
-                <select name="weeks" defaultValue="1">
-                  <option value="1">This session only</option>
-                  <option value="4">4 weeks</option>
-                  <option value="8">8 weeks</option>
-                  <option value="13">13 weeks</option>
-                </select>
-              </Field>
-            </div>
-            <div className="actions">
-              <button
-                className="primary"
-                disabled={busy || readyServices.length === 0}
-              >
-                Save draft
-              </button>
-              <button type="button" onClick={() => setOpen(false)}>
-                Close
-              </button>
-            </div>
-          </Form>
         </section>
       )}
     </main>

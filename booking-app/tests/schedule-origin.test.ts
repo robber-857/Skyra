@@ -106,6 +106,41 @@ test("the exact configured public origin saves a draft and a repeated submission
   expect(drafts[0].status).toBe("DRAFT");
 });
 
+test("the past session form requires confirmation and never adds students", async () => {
+  const f = await paidFixture();
+  await db.serviceCoach.create({
+    data: { shopId: f.shop.id, serviceId: f.service.id, coachId: f.coach.id },
+  });
+  vi.mocked(adminContext).mockResolvedValue({
+    shop: f.shop,
+    actor: { shopId: f.shop.id, actorId: randomUUID(), role: "ADMIN" },
+  } as Awaited<ReturnType<typeof adminContext>>);
+  const fields = {
+    mode: "completed",
+    requestId: randomUUID(),
+    serviceId: f.service.id,
+    coachId: f.coach.id,
+    localStart:
+      DateTime.now()
+        .setZone(f.location.timezone)
+        .minus({ days: 1 })
+        .toISODate() + "T11:30",
+  };
+  const where = { shopId: f.shop.id, status: "COMPLETED" };
+  const unconfirmed = await handler()(request(origin, fields));
+  expect(await unconfirmed.text()).toContain(
+    "Confirm that the class took place",
+  );
+  expect(await db.classSession.count({ where })).toBe(0);
+
+  const saved = await handler()(
+    request(origin, { ...fields, confirmed: "on" }),
+  );
+  expect(await saved.text()).toContain("Completed session saved");
+  expect(await db.classSession.count({ where })).toBe(1);
+  expect(await db.booking.count({ where: { shopId: f.shop.id } })).toBe(0);
+});
+
 test.each([
   "https://another-app.trycloudflare.com",
   "https://booking-regression.trycloudflare.com.attacker.example",

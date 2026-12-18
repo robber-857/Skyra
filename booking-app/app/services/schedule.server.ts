@@ -57,6 +57,7 @@ function requireServicePrice(priceCents: number) {
 }
 
 const slotInput = z.object({
+  mode: z.enum(["draft", "completed"]).default("draft"),
   serviceId: z.string().uuid(),
   coachId: z.string().uuid(),
   localStart: z.string().regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/),
@@ -75,6 +76,12 @@ const updateInput = z.object({
 export async function addSessions(actor: Actor, raw: unknown) {
   requireOperations(actor);
   const input = slotInput.parse(raw);
+  const completed = input.mode === "completed";
+  if (completed && input.weeks !== 1)
+    throw new DomainError(
+      "BACKFILL_REPEAT",
+      "Record one past session at a time.",
+    );
   return db.$transaction(
     async (tx) => {
       await lockShop(tx, actor.shopId);
@@ -103,10 +110,11 @@ export async function addSessions(actor: Actor, raw: unknown) {
       const zone = service.location.timezone;
       const first = localInstant(input.localStart, zone);
       assertScheduleStart(first, zone);
-      if (first <= new Date())
+      const now = new Date();
+      if (!completed && first <= now)
         throw new DomainError(
           "PAST_SESSION",
-          "Sessions must start in the future.",
+          "Drafts must start in the future. Choose Past session to record a class that has ended.",
         );
       const sessions = [];
       for (let i = 0; i < input.weeks; i++) {
@@ -118,6 +126,11 @@ export async function addSessions(actor: Actor, raw: unknown) {
         const endsAt = new Date(
           startsAt.getTime() + service.durationMin * 60000,
         );
+        if (completed && endsAt > now)
+          throw new DomainError(
+            "CLASS_NOT_ENDED",
+            "The class must have ended before you can save it as completed.",
+          );
         const busyStartsAt = new Date(
           startsAt.getTime() - assignment.coach.bufferBeforeMin * 60000,
         );
@@ -132,6 +145,7 @@ export async function addSessions(actor: Actor, raw: unknown) {
           if (
             existing.serviceId !== service.id ||
             existing.coachId !== input.coachId ||
+            (existing.status === "COMPLETED") !== completed ||
             existing.startsAt.getTime() !== startsAt.getTime()
           )
             throw new DomainError(
@@ -142,10 +156,12 @@ export async function addSessions(actor: Actor, raw: unknown) {
           sessions.push(existing);
           continue;
         }
+        // The database exclusion constraints only cover drafts and published
+        // sessions. Check completed sessions under the same shop lock as well.
         const conflict = await tx.classSession.findFirst({
           where: {
             shopId: actor.shopId,
-            status: { in: ["DRAFT", "PUBLISHED"] },
+            status: { in: ["DRAFT", "PUBLISHED", "COMPLETED"] },
             OR: [
               {
                 coachId: input.coachId,
@@ -180,10 +196,18 @@ export async function addSessions(actor: Actor, raw: unknown) {
             busyEndsAt,
             timezone: zone,
             capacity: service.capacity,
+            status: completed ? "COMPLETED" : "DRAFT",
             dedupeKey,
           },
         });
-        await audit(tx, actor, "SESSION_DRAFTED", session.id, null, session);
+        await audit(
+          tx,
+          actor,
+          completed ? "SESSION_BACKFILLED" : "SESSION_DRAFTED",
+          session.id,
+          null,
+          session,
+        );
         sessions.push(session);
       }
       return sessions;
