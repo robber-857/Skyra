@@ -239,6 +239,7 @@ export async function eligibleEntitlements(
     serviceId: string;
     sessionStartsAt: Date;
     now: Date;
+    forAttendanceBackfill?: boolean;
   },
 ) {
   const entitlements = await tx.entitlement.findMany({
@@ -252,6 +253,19 @@ export async function eligibleEntitlements(
           startsAt: { lte: input.sessionStartsAt },
           expiresAt: { gt: input.sessionStartsAt },
         },
+        // Only staff recording a past visit may offer a later cash credit.
+        // The original class date remains authoritative for every Pass.
+        ...(input.forAttendanceBackfill
+          ? [
+              {
+                sourceSystem: "MANUAL_CASH",
+                serviceId: input.serviceId,
+                passPlanId: null,
+                startsAt: { gt: input.sessionStartsAt, lte: input.now },
+                expiresAt: { gt: input.now },
+              },
+            ]
+          : []),
       ],
       AND: [
         {
@@ -296,6 +310,11 @@ export async function eligibleEntitlements(
             grantedUnits: entitlement.grantedUnits,
             expiresAt: entitlement.expiresAt,
             activationMode: entitlement.activationMode,
+            laterCreditAt:
+              entitlement.startsAt &&
+              entitlement.startsAt > input.sessionStartsAt
+                ? entitlement.startsAt.toISOString()
+                : null,
             ...balance,
           },
         ]
@@ -335,6 +354,7 @@ export async function reserveEntitlementCredit(
     reservationKey: string;
     idempotencyKey: string;
     bookingId?: string;
+    useLaterClassCredit?: boolean;
   },
 ) {
   await lockEntitlement(tx, input.shopId, input.entitlementId);
@@ -351,7 +371,9 @@ export async function reserveEntitlementCredit(
     idempotencyKey: input.idempotencyKey,
     reservationKey: input.reservationKey,
     bookingId: input.bookingId || null,
-    reason: "BOOKING_CONFIRMED",
+    reason: input.useLaterClassCredit
+      ? "ATTENDANCE_LATER_CREDIT"
+      : "BOOKING_CONFIRMED",
   };
   const replay = await ledgerReplay(tx, ledgerInput);
   if (replay)
@@ -364,13 +386,21 @@ export async function reserveEntitlementCredit(
     entitlement.customerId !== input.customerId
   )
     fail("ENTITLEMENT_NOT_FOUND", "Pass entitlement not found.", 404);
-  if (
-    entitlement.status !== "ACTIVE" ||
-    (entitlement.startsAt != null &&
-      entitlement.startsAt > input.sessionStartsAt) ||
-    (entitlement.expiresAt != null &&
-      entitlement.expiresAt <= input.sessionStartsAt)
-  )
+  const validForVisit = input.useLaterClassCredit
+    ? input.bookingId &&
+      entitlement.sourceSystem === "MANUAL_CASH" &&
+      entitlement.passPlanId === null &&
+      entitlement.serviceId === input.serviceId &&
+      entitlement.startsAt !== null &&
+      entitlement.startsAt > input.sessionStartsAt &&
+      entitlement.startsAt <= input.now &&
+      entitlement.expiresAt !== null &&
+      entitlement.expiresAt > input.now
+    : (entitlement.startsAt === null ||
+        entitlement.startsAt <= input.sessionStartsAt) &&
+      (entitlement.expiresAt === null ||
+        entitlement.expiresAt > input.sessionStartsAt);
+  if (entitlement.status !== "ACTIVE" || !validForVisit)
     fail("ENTITLEMENT_UNAVAILABLE", "This Pass is not valid for the class.");
   const eligible = entitlement.passPlanId
     ? await tx.passEligibility.findUnique({
@@ -392,7 +422,10 @@ export async function reserveEntitlementCredit(
   );
   if (balance.availableUnits < 1)
     fail("ENTITLEMENT_EMPTY", "This Pass has no available class credits.");
-  if (!entitlement.startsAt && entitlement.activationMode !== "FIRST_ATTENDANCE") {
+  if (
+    !entitlement.startsAt &&
+    entitlement.activationMode !== "FIRST_ATTENDANCE"
+  ) {
     entitlement = await tx.entitlement.update({
       where: { id: entitlement.id },
       data: {

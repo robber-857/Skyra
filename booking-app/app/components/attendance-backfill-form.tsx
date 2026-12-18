@@ -13,16 +13,29 @@ export function AttendanceBackfillForm({
   idempotencyKey: string;
 }) {
   const [searchParams] = useSearchParams();
+  const [date, setDate] = useState(data.date);
   const [sessionId, setSessionId] = useState(data.options[0]?.id ?? "");
+  const [creditId, setCreditId] = useState<string>();
   const [confirmed, setConfirmed] = useState(false);
   const session = data.options.find((option) => option.id === sessionId);
+  // Never preselect a later credit or silently spend a Pass instead of it.
+  const hasLaterCredit = session?.passes.some((pass) => pass.laterCreditAt);
+  const selectedId =
+    creditId ?? (hasLaterCredit ? "" : (session?.passes[0]?.id ?? ""));
+  const credit = session?.passes.find((pass) => pass.id === selectedId);
+  const creditDate = (iso: string) =>
+    new Intl.DateTimeFormat("en-AU", {
+      timeZone: data.timezone,
+      dateStyle: "medium",
+      timeStyle: "short",
+    }).format(new Date(iso));
   const busy = useNavigation().state !== "idle";
   return (
     <section className="panel" id="attendance-backfill">
       <h2>Record past attendance for {clientName}</h2>
       <p>
-        Select an ended class. This records the client as attended and uses one
-        Pass credit immediately.
+        Select an ended class and one available credit. Only confirm if the
+        client attended.
       </p>
       <Form method="get" className="booking-action-form" preventScrollReset>
         {[...searchParams]
@@ -39,14 +52,20 @@ export function AttendanceBackfillForm({
           <input
             type="date"
             name="attendanceDate"
-            defaultValue={data.date}
+            value={date}
+            onChange={(e) => {
+              setDate(e.target.value);
+              setConfirmed(false);
+            }}
             max={data.today}
             required
           />
         </Field>
         <button disabled={busy}>Show classes</button>
       </Form>
-      {!data.options.length ? (
+      {date !== data.date ? (
+        <p>Select Show classes to load this date.</p>
+      ) : !data.options.length ? (
         <p>
           No ended classes available for this client on this date. Classes with
           an existing booking are excluded.
@@ -63,7 +82,10 @@ export function AttendanceBackfillForm({
             <select
               name="sessionId"
               value={sessionId}
-              onChange={(e) => setSessionId(e.target.value)}
+              onChange={(e) => {
+                setSessionId(e.target.value);
+                setCreditId(undefined);
+              }}
             >
               {data.options.map((option) => (
                 <option key={option.id} value={option.id}>
@@ -92,23 +114,41 @@ export function AttendanceBackfillForm({
               attended.
             </p>
           )}
-          <Field label="Client's Pass">
+          <Field label="Pass or class credit">
             <select
-              key={sessionId}
               name="entitlementId"
+              value={selectedId}
+              onChange={(e) => setCreditId(e.target.value)}
               required
               disabled={!session?.passes.length}
             >
-              {!session?.passes.length && (
-                <option value="">No eligible Pass</option>
+              {!session?.passes.length ? (
+                <option value="">No eligible Pass or class credit</option>
+              ) : (
+                hasLaterCredit && (
+                  <option value="">Choose a Pass or class credit</option>
+                )
               )}
               {session?.passes.map((pass) => (
                 <option key={pass.id} value={pass.id}>
-                  {pass.name} · {pass.available} available · {pass.id.slice(-8)}
+                  {pass.name}
+                  {pass.laterCreditAt &&
+                    ` · Added ${creditDate(pass.laterCreditAt)}`}
+                  {" · "}
+                  {pass.available} available · {pass.id.slice(-8)}
                 </option>
               ))}
             </select>
           </Field>
+          {credit?.laterCreditAt && (
+            <div role="status" className="feedback">
+              <strong>Credit added after class</strong>
+              <br />
+              This cash credit was added on {creditDate(credit.laterCreditAt)}.
+              The payment date and credit expiry will stay the same. No new
+              payment will be recorded.
+            </div>
+          )}
           <Field label="Reason for recording attendance">
             <textarea
               name="reason"
@@ -122,20 +162,20 @@ export function AttendanceBackfillForm({
             <input
               type="checkbox"
               name="confirmed"
+              value={credit?.laterCreditAt ? "later-credit" : "on"}
               required
+              disabled={!credit}
               checked={confirmed}
               onChange={(e) => {
                 e.stopPropagation();
                 setConfirmed(e.target.checked);
               }}
             />{" "}
-            This client attended the selected class. Mark as attended and use
-            one credit from the selected Pass.
+            {credit?.laterCreditAt
+              ? `I confirm ${clientName} attended this class. Use 1 ${credit.name} credit added after the class.`
+              : "This client attended the selected class. Use one credit from the selected Pass or class credit."}
           </label>
-          <button
-            className="primary"
-            disabled={busy || !confirmed || !session?.passes.length}
-          >
+          <button className="primary" disabled={busy || !confirmed || !credit}>
             {busy ? "Recording…" : "Record attendance · Use 1 credit"}
           </button>
         </Form>

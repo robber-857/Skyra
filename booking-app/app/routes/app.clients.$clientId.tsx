@@ -81,19 +81,21 @@ export async function action({ request, params }: ActionFunctionArgs) {
       return redirect(`/app/clients/${member.id}?familyCreated=1`);
     }
     if (form.get("intent") === "backfill-attendance") {
-      if (form.get("confirmed") !== "on")
+      const confirmation = form.get("confirmed");
+      if (confirmation !== "on" && confirmation !== "later-credit")
         return {
-          error: "Confirm attendance and the selected Pass before recording.",
+          error: "Confirm attendance and the selected credit before recording.",
         };
       const bookingId = await backfillAttendance(actor, {
         customerId: params.clientId,
         sessionId: form.get("sessionId"),
         entitlementId: form.get("entitlementId"),
+        ...(confirmation === "later-credit" && { confirmLaterCredit: true }),
         reason: form.get("reason"),
         idempotencyKey: form.get("idempotencyKey"),
       });
       return {
-        message: `Attendance recorded. One Pass credit used. Reference: ${bookingId}`,
+        message: `Attendance recorded. One credit used. Reference: ${bookingId}`,
       };
     }
     if (form.get("intent") === "book-class") {

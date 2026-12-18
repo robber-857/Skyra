@@ -75,11 +75,13 @@ export async function attendanceBackfillOptions(
           serviceId: session.serviceId,
           sessionStartsAt: session.startsAt,
           now,
+          forAttendanceBackfill: true,
         })
       ).map((pass) => ({
         id: pass.id,
         name: pass.name,
         available: pass.availableUnits,
+        laterCreditAt: pass.laterCreditAt,
       })),
     })),
   );
@@ -91,6 +93,7 @@ const inputSchema = z
     customerId: z.string().uuid(),
     sessionId: z.string().uuid(),
     entitlementId: z.string().uuid(),
+    confirmLaterCredit: z.literal(true).optional(),
     reason: z.string().trim().min(3).max(500),
     idempotencyKey: z.string().uuid(),
   })
@@ -125,6 +128,7 @@ export async function backfillAttendance(actor: Actor, raw: unknown) {
         if (
           previous.action !== "BACKFILL_ATTENDANCE" ||
           !saved ||
+          saved.confirmLaterCredit !== input.confirmLaterCredit ||
           Object.entries(request).some(([k, v]) => saved[k] !== v)
         )
           throw new DomainError(
@@ -176,11 +180,19 @@ export async function backfillAttendance(actor: Actor, raw: unknown) {
         serviceId: session.serviceId,
         sessionStartsAt: session.startsAt,
         now,
+        forAttendanceBackfill: true,
       });
-      if (!passes.some((pass) => pass.id === input.entitlementId))
+      const selected = passes.find((pass) => pass.id === input.entitlementId);
+      if (!selected)
         throw new DomainError(
           "PASS_UNAVAILABLE",
-          "Choose a Pass valid for this class date with an available credit.",
+          "Choose a valid Pass or an available class credit for this client and class.",
+        );
+      const useLaterClassCredit = selected.laterCreditAt !== null;
+      if (useLaterClassCredit !== Boolean(input.confirmLaterCredit))
+        throw new DomainError(
+          "LATER_CREDIT_CONFIRMATION",
+          "Review the selected credit and confirm whether it was added after the class.",
         );
       // This records actual past attendance, including walk-ins to a full class.
       // Keep recorded-at time truthful; do not fabricate a historical check-in time.
@@ -192,26 +204,8 @@ export async function backfillAttendance(actor: Actor, raw: unknown) {
           status: "ATTENDED",
         },
       });
-      const reservationKey = randomUUID();
-      await reserveEntitlementCredit(tx, {
-        shopId: actor.shopId,
-        customerId: customer.id,
-        serviceId: session.serviceId,
-        entitlementId: input.entitlementId,
-        sessionStartsAt: session.startsAt,
-        now,
-        reservationKey,
-        bookingId: booking.id,
-        idempotencyKey: `${key}:reserve`,
-      });
-      await activateMembershipForAttendance(tx, { shopId: actor.shopId, bookingId: booking.id, sessionStartsAt: session.startsAt, actorId: actor.actorId });
-      await consumeEntitlementReservation(tx, {
-        shopId: actor.shopId,
-        entitlementId: input.entitlementId,
-        reservationKey,
-        bookingId: booking.id,
-        idempotencyKey: `${key}:consume`,
-      });
+      // The ledger verifies this staff attendance record before accepting a
+      // later credit. The entire visit rolls back if the credit cannot settle.
       await tx.bookingChange.create({
         data: {
           shopId: actor.shopId,
@@ -225,8 +219,35 @@ export async function backfillAttendance(actor: Actor, raw: unknown) {
           toStatus: "ATTENDED",
         },
       });
+      const reservationKey = randomUUID();
+      await reserveEntitlementCredit(tx, {
+        shopId: actor.shopId,
+        customerId: customer.id,
+        serviceId: session.serviceId,
+        entitlementId: input.entitlementId,
+        sessionStartsAt: session.startsAt,
+        now,
+        reservationKey,
+        bookingId: booking.id,
+        idempotencyKey: `${key}:reserve`,
+        useLaterClassCredit,
+      });
+      await activateMembershipForAttendance(tx, {
+        shopId: actor.shopId,
+        bookingId: booking.id,
+        sessionStartsAt: session.startsAt,
+        actorId: actor.actorId,
+      });
+      await consumeEntitlementReservation(tx, {
+        shopId: actor.shopId,
+        entitlementId: input.entitlementId,
+        reservationKey,
+        bookingId: booking.id,
+        idempotencyKey: `${key}:consume`,
+      });
       await audit(tx, actor, "ATTENDANCE_BACKFILLED", booking.id, null, {
         ...request,
+        laterCreditAt: selected.laterCreditAt,
         sessionStartsAt: session.startsAt.toISOString(),
         status: "ATTENDED",
       });
