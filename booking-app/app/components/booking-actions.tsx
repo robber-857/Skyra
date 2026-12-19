@@ -8,6 +8,7 @@ export function BookingActions({
   now,
   idempotencyKey,
   coach = false,
+  manualAttendance = false,
 }: {
   booking: {
     id: string;
@@ -20,6 +21,7 @@ export function BookingActions({
   now: string;
   idempotencyKey: string;
   coach?: boolean;
+  manualAttendance?: boolean;
 }) {
   const start = new Date(startsAt).getTime(),
     end = new Date(endsAt).getTime(),
@@ -38,7 +40,7 @@ export function BookingActions({
           ? "Release the reserved class credit. The Pass keeps its original expiry."
           : "Late cancellation uses one class credit.",
     });
-  if (!coach && (confirmedBooking || settled))
+  if (!coach && !manualAttendance && (confirmedBooking || settled))
     actions.push({
       value: "CANCEL_WAIVE",
       label: "Cancel and release credit (staff exception)",

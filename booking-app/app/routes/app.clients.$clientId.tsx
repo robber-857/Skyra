@@ -89,6 +89,9 @@ export async function action({ request, params }: ActionFunctionArgs) {
       const bookingId = await backfillAttendance(actor, {
         customerId: params.clientId,
         sessionId: form.get("sessionId"),
+        ...(form.has("expectedSessionVersion") && {
+          expectedSessionVersion: form.get("expectedSessionVersion"),
+        }),
         entitlementId: form.get("entitlementId"),
         ...(confirmation === "later-credit" && { confirmLaterCredit: true }),
         reason: form.get("reason"),
@@ -131,6 +134,8 @@ export async function action({ request, params }: ActionFunctionArgs) {
           "Pass credits and expiry saved. The adjustment and reason have been recorded.",
       };
     }
+    if (form.get("intent") !== "add-credits")
+      return { error: "Choose a client action." };
     if (form.get("confirmed") !== "on")
       return { error: "Confirm the cash payment and credit grant." };
     await grantCashCredits(actor, {
@@ -188,9 +193,24 @@ export default function Client() {
                     message:
                       "Family member created. Book classes and manage Passes for this client below.",
                   }
-                : searchParams.get("updated") === "1"
-                  ? { message: "Client details updated." }
-                  : undefined)
+                : searchParams.get("cash") === "missing"
+                  ? {
+                      error:
+                        "This cash payment is no longer available. Check the current balance below.",
+                    }
+                  : searchParams.get("cash") === "deleted"
+                    ? {
+                        message:
+                          "Cash payment and credits removed from this profile and reports. No refund was issued.",
+                      }
+                    : searchParams.get("cash") === "edited"
+                      ? {
+                          message:
+                            "Cash payment and credits updated. The original payment date has been kept.",
+                        }
+                      : searchParams.get("updated") === "1"
+                        ? { message: "Client details updated." }
+                        : undefined)
             }
           />
           <div id="client-book-class">

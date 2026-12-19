@@ -1,4 +1,5 @@
 import { Prisma } from "@prisma/client";
+import { cashPurchases } from "./cash-purchases.server";
 
 type Range = { start: Date; end: Date; customerId?: string; search: string };
 type Row = {
@@ -46,7 +47,7 @@ export async function purchaseUsageReport(
       FROM "PaidBookingResult" r
       JOIN "BookingCheckout" ch ON ch.id=r."checkoutId" AND ch."shopId"=r."shopId"
       JOIN "BookingHold" h ON h.id=ch."holdId" AND h."shopId"=ch."shopId"
-      JOIN "ClassSession" cs ON cs.id=h."sessionId" AND cs."shopId"=h."shopId"
+      JOIN "ClassSession" cs ON cs.id=h."sessionId" AND cs."shopId"=h."shopId" AND cs."voidedAt" IS NULL
       JOIN "Service" s ON s.id=cs."serviceId" AND s."shopId"=cs."shopId"
       LEFT JOIN "PassPlan" pp ON pp.id=h."passPlanId" AND pp."shopId"=h."shopId"
       WHERE r."shopId"=${shopId}::uuid AND NOT EXISTS (
@@ -55,17 +56,11 @@ export async function purchaseUsageReport(
       )
       UNION ALL
       SELECT e.id::text,e."customerId",e.id,COALESCE(p.name,s.name,'Class credit'),
-        'Cash',e.id::text,a."createdAt",'Cash recorded',
-        CASE WHEN a.after->>'amount' ~ '^[0-9]+([.][0-9]{1,2})?$'
-          THEN ((a.after->>'amount')::numeric*100)::float8 ELSE NULL END,
-        CASE WHEN a.after->>'units' ~ '^[0-9]{1,8}$' THEN (a.after->>'units')::int ELSE NULL END
-      FROM "Entitlement" e
-      JOIN LATERAL (SELECT a.after,a."createdAt" FROM "AuditLog" a
-        WHERE a."shopId"=e."shopId" AND a."entityId"=e.id::text AND a.action='CASH_CREDITS_GRANTED'
-        ORDER BY a."createdAt",a.id LIMIT 1) a ON true
+        'Cash',e.id::text,e."recordedAt",'Cash recorded',
+        e."amountCents"::float8,e.purchased
+      FROM (${cashPurchases(shopId)}) e
       LEFT JOIN "PassPlan" p ON p.id=e."passPlanId" AND p."shopId"=e."shopId"
       LEFT JOIN "Service" s ON s.id=e."serviceId" AND s."shopId"=e."shopId"
-      WHERE e."shopId"=${shopId}::uuid AND e."sourceSystem"='MANUAL_CASH'
     )
     SELECT p."purchaseId",p."customerId",
       COALESCE(NULLIF(TRIM(c."preferredName"),''),NULLIF(TRIM(c."shopifyName"),''),NULLIF(c.email,''),'Unnamed client') AS "customerName",
@@ -78,7 +73,19 @@ export async function purchaseUsageReport(
     LEFT JOIN LATERAL (SELECT SUM(l."consumedDelta") AS used,
       SUM(l."availableDelta"+l."reservedDelta") AS remaining,SUM(l."reservedDelta") AS reserved
       FROM "EntitlementLedgerEntry" l WHERE l."shopId"=${shopId}::uuid
-        AND l."entitlementId"=p."entitlementId" AND l."createdAt"<${cutoff}) l ON true
+        AND l."entitlementId"=p."entitlementId"
+        -- Corrections restate the original purchase. Ordinary adjustments and
+        -- actual usage remain subject to the report cutoff.
+        AND (l."createdAt"<${cutoff}
+          -- The cash grant and receipt are one transaction. Include both even
+          -- after a transfer or when application and DB clocks differ slightly.
+          OR (p.source='Cash' AND l.kind='GRANT')
+          OR (p.source='Cash' AND l.kind='ADJUST' AND l."idempotencyKey" LIKE 'cash-correction:%'))
+        AND NOT EXISTS (
+          SELECT 1 FROM "Booking" b WHERE b."shopId"=l."shopId"
+            AND b.id=l."bookingId" AND b."voidedAt" IS NOT NULL
+        )
+    ) l ON true
     WHERE p."purchasedAt">=${range.start} AND p."purchasedAt"<${range.end}
       AND (${customer}::uuid IS NULL OR c.id=${customer}::uuid)
       AND (${range.search}='' OR strpos(lower(COALESCE(c."preferredName",'')),lower(${range.search}))>0

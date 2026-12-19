@@ -1,6 +1,7 @@
 import { DateTime } from "luxon";
 import db from "../db.server";
 import { databaseNow } from "./booking.server";
+import { recordedCashTerms } from "./cash-terms.server";
 import { requireOperations, type Actor } from "./authorization";
 
 export async function adminOverview(actor: Actor) {
@@ -58,6 +59,12 @@ export async function adminOverview(actor: Actor) {
           }[]
         >`SELECT e.id AS "entitlementId", e."customerId", COALESCE(NULLIF(TRIM(c."preferredName"), ''), NULLIF(TRIM(c."shopifyName"), ''), NULLIF(c.email, ''), 'Unnamed client') AS "customerName", COALESCE(p.name, s.name, 'Class credit') AS "passName", e."expiresAt", e."grantedUnits"::int AS granted, SUM(l."availableDelta" + l."reservedDelta")::int AS remaining FROM "Entitlement" e JOIN "CustomerProfile" c ON c.id=e."customerId" AND c."shopId"=e."shopId" LEFT JOIN "PassPlan" p ON p.id=e."passPlanId" AND p."shopId"=e."shopId" LEFT JOIN "Service" s ON s.id=e."serviceId" AND s."shopId"=e."shopId" JOIN "EntitlementLedgerEntry" l ON l."entitlementId"=e.id AND l."shopId"=e."shopId" WHERE e."shopId"=${shop.id}::uuid AND e.status='ACTIVE' AND e."expiresAt">${now} AND e."expiresAt"<=${expiryEnd.toJSDate()} GROUP BY e.id,e."customerId",c.id,p.name,s.name,e."expiresAt",e."grantedUnits" HAVING SUM(l."availableDelta" + l."reservedDelta")>0 ORDER BY e."expiresAt" ASC, e.id ASC`,
       ]);
+      const visiblePasses = expiringPasses.slice(0, 50);
+      const cash = await recordedCashTerms(
+        tx,
+        shop.id,
+        visiblePasses.map((p) => p.entitlementId),
+      );
       return {
         timezone: shop.timezone,
         date: today.toISODate()!,
@@ -84,8 +91,10 @@ export async function adminOverview(actor: Actor) {
             0,
           ),
         },
-        expiringPasses: expiringPasses.slice(0, 50).map((entitlement) => ({
+        expiringPasses: visiblePasses.map((entitlement) => ({
           ...entitlement,
+          granted:
+            cash.get(entitlement.entitlementId)?.units ?? entitlement.granted,
           expiresAt: entitlement.expiresAt.toISOString(),
           daysRemaining: Math.max(
             0,

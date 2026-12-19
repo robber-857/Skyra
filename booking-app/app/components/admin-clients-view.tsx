@@ -428,16 +428,41 @@ export function AdminClientDetailView({
                 </span>
               </div>
               {p.sourceSystem === "MANUAL_CASH" && (
-                <p className="muted">
-                  Cash payment{p.cashAmount ? " · A$" + p.cashAmount : ""}
-                  {p.cashReason ? " · " + p.cashReason : ""}
-                </p>
+                <>
+                  <p className="muted">
+                    Cash payment{p.cashAmount ? " · A$" + p.cashAmount : ""}
+                    {p.cashRecordedAt &&
+                      " · " +
+                        DateTime.fromISO(p.cashRecordedAt, {
+                          zone: data.timezone,
+                        }).toFormat("d LLL yyyy, h:mm a")}
+                    {p.cashReason ? " · " + p.cashReason : ""}
+                  </p>
+                  {p.cashAmount && p.status !== "REVOKED" && (
+                    <div className="actions cash-correction-links">
+                      <Link
+                        to={`/app/clients/${data.client.id}/credits/${p.id}`}
+                      >
+                        Edit cash payment
+                      </Link>
+                      <Link
+                        className="delete-cash"
+                        to={`/app/clients/${data.client.id}/credits/${p.id}?mode=delete`}
+                      >
+                        Delete cash payment
+                      </Link>
+                    </div>
+                  )}
+                </>
               )}
               <div className="summary client-pass-summary">
                 <div>
                   <strong>{p.remaining}</strong>
                   <span>Classes remaining</span>
-                  <small>Originally granted: {p.granted}</small>
+                  <small>
+                    {p.cashAmount ? "Purchased" : "Originally granted"}:{" "}
+                    {p.granted}
+                  </small>
                 </div>
                 <div>
                   <strong>{p.available}</strong>
@@ -571,6 +596,11 @@ export function AdminClientDetailView({
                 · {b.coachName}
               </p>
               {b.comment && <p className="client-note">{b.comment}</p>}
+              {b.manualAttendance && (
+                <Link to={`/app/bookings/${b.id}#attendance-correction`}>
+                  Edit / delete attendance
+                </Link>
+              )}
             </div>
             <span className="status">
               {b.checkedIn ? "checked in" : state(b.status)}

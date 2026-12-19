@@ -18,7 +18,7 @@ export async function bookingOperationsData(
     ...(notificationKind === "ALL" ? {} : { recipientKind: notificationKind }),
   };
   const [totalCount, notificationCount] = await Promise.all([
-    db.booking.count({ where: { shopId: actor.shopId } }),
+    db.booking.count({ where: { shopId: actor.shopId, voidedAt: null } }),
     db.bookingNotification.count({ where: notificationWhere }),
   ]);
   const notificationPages = Math.max(
@@ -42,7 +42,7 @@ export async function bookingOperationsData(
   );
   const [bookings, receipts, notifications] = await Promise.all([
     db.booking.findMany({
-      where: { shopId: actor.shopId },
+      where: { shopId: actor.shopId, voidedAt: null },
       orderBy: [{ createdAt: "desc" }, { id: "desc" }],
       skip: (page - 1) * pageSize,
       take: pageSize,

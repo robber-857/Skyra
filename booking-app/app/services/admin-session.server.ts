@@ -3,6 +3,7 @@ import db from "../db.server";
 import { DomainError } from "../lib/errors.server";
 import { requireOperations, type Actor } from "./authorization";
 import { clientName } from "./client-identity";
+import { backfilledSessionIds } from "./schedule.server";
 import { historicalTimeChange } from "./session-change-notifications.server";
 
 export async function adminSessionDetail(actor: Actor, id: unknown) {
@@ -12,7 +13,7 @@ export async function adminSessionDetail(actor: Actor, id: unknown) {
     throw new DomainError("NOT_FOUND", "Session not found.", 404);
   const now = new Date();
   const session = await db.classSession.findFirst({
-    where: { id: parsed.data, shopId: actor.shopId },
+    where: { id: parsed.data, shopId: actor.shopId, voidedAt: null },
     select: {
       id: true,
       version: true,
@@ -25,7 +26,7 @@ export async function adminSessionDetail(actor: Actor, id: unknown) {
       coach: { select: { name: true } },
       location: { select: { name: true } },
       bookings: {
-        where: { shopId: actor.shopId },
+        where: { shopId: actor.shopId, voidedAt: null },
         orderBy: [{ createdAt: "asc" }, { id: "asc" }],
         select: {
           id: true,
@@ -60,6 +61,9 @@ export async function adminSessionDetail(actor: Actor, id: unknown) {
   });
   if (!session) throw new DomainError("NOT_FOUND", "Session not found.", 404);
   const { bookings, _count, ...details } = session;
+  const backfilled = (
+    await backfilledSessionIds(db, actor.shopId, [session])
+  ).has(session.id);
   const notifications = await db.bookingNotification.findMany({
     where: {
       shopId: actor.shopId,
@@ -115,8 +119,10 @@ export async function adminSessionDetail(actor: Actor, id: unknown) {
             missingNames: missing.map((b) => clientName(b.customer)),
           }
         : null,
-    canEdit:
-      ["DRAFT", "PUBLISHED"].includes(session.status) && session.startsAt > now,
+    backfilled,
+    canEdit: backfilled
+      ? _count.holds === 0 && bookings.every((b) => b.status === "CANCELLED")
+      : ["DRAFT", "PUBLISHED"].includes(session.status) && session.startsAt > now,
     enrolled,
     attended: bookings.filter((b) => b.status === "ATTENDED").length,
     noShows: bookings.filter((b) => b.status === "NO_SHOW").length,

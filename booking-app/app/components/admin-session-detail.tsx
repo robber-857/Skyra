@@ -53,7 +53,15 @@ export function AdminSessionDetailView({
             <div className="session-student-actions">
               <Status>{b.status.replaceAll("_", " ")}</Status>
               {b.checkedInAt && <span className="muted">Checked in</span>}
-              <Link to={`/app/bookings/${b.id}`}>View booking</Link>
+              <Link
+                to={`/app/bookings/${b.id}${
+                  s.backfilled && ["ATTENDED", "NO_SHOW"].includes(b.status)
+                    ? "#attendance-correction"
+                    : ""
+                }`}
+              >
+                View booking
+              </Link>
             </div>
           </div>
           {b.customerComment && (
@@ -164,12 +172,30 @@ export function AdminSessionDetailView({
           </Link>
         )}
       </header>
+      {s.backfilled && !s.canEdit && (
+        <p className="panel">
+          {s.holds
+            ? "Wait for the checkout hold to expire before editing or deleting this past session."
+            : "To edit or delete this past session, first open View booking for each student below. Choose Edit attendance to move the visit or Delete attendance to return the credit."}
+        </p>
+      )}
       {(s.status === "DRAFT" || s.canEdit) && (
         <div>
-          <DeleteSessionForm key={`${s.id}:${s.version}`} name={s.service.name} version={s.version} busy={busy} />
+          <DeleteSessionForm
+            key={`${s.id}:${s.version}`}
+            name={s.service.name}
+            pastStart={
+              s.backfilled
+                ? local(s.startsAt).toFormat("ccc d LLL yyyy, h:mm a")
+                : undefined
+            }
+            version={s.version}
+            busy={busy}
+          />
           <p className="muted">
-            Bookings must be resolved and active checkout holds cleared before
-            deletion.
+            {s.backfilled
+              ? "This past session is private. Editing or deleting it leaves credits and payments unchanged."
+              : "Bookings must be resolved and active checkout holds cleared before deletion."}
           </p>
         </div>
       )}

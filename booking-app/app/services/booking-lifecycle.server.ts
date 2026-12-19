@@ -13,6 +13,7 @@ import {
 } from "./entitlements.server";
 import { enqueueBookingNotifications } from "./booking-notifications.server";
 import { activateMembershipForAttendance } from "./membership-lifecycle.server";
+import { manualAttendance, voidAttendance } from "./attendance-corrections.server";
 export const bookingChangeInput = z
   .object({
     bookingId: z.string().uuid(),
@@ -103,6 +104,19 @@ async function changeBooking(identity: Identity, raw: unknown) {
     fail("FORBIDDEN", "Coaches can only record a no-show.", 403);
   if (identity.kind === "CUSTOMER" && input.action !== "CANCEL")
     fail("FORBIDDEN", "Customers can only cancel their own booking.", 403);
+  if (identity.kind === "STAFF" && input.action === "CANCEL_WAIVE") {
+    requireOperations(identity.actor);
+    // A manual visit was never a customer reservation. Retire it without
+    // sending a cancellation email, including from older staff screens.
+    if (await manualAttendance(db, identity.actor.shopId, input.bookingId)) {
+      return voidAttendance(identity.actor, {
+        bookingId: input.bookingId,
+        expectedVersion: input.expectedVersion,
+        idempotencyKey: input.idempotencyKey,
+        reason: input.reason,
+      });
+    }
+  }
   return withBooking(identity, input.bookingId, async (tx, booking, now) => {
     const actorId =
       identity.kind === "COACH"
@@ -417,8 +431,43 @@ export async function staffBookingDetail(actor: Actor, id: string) {
       OR: [{ oldBookingId: id }, { newBookingId: id }],
     },
   });
+  const source = await manualAttendance(db, actor.shopId, id);
+  const voidLog = booking.voidedAt
+    ? await db.auditLog.findFirst({
+        where: { shopId: actor.shopId, entityId: id, action: "ATTENDANCE_VOIDED" },
+      })
+    : null;
+  const replacement = (voidLog?.after as { replacementBookingId?: string } | null)?.replacementBookingId;
+  // Once the last attendance has been removed, staff can change the class.
+  // The archived visit should still show what the correction actually removed.
+  const named = z.object({ name: z.string() });
+  const archivedSession = voidLog
+    ? z.object({
+        service: named, coach: named, location: named, timezone: z.string(),
+        startsAt: z.coerce.date(), endsAt: z.coerce.date(),
+      }).safeParse(voidLog.before)
+    : null;
+  const previous = source
+    ? await db.auditLog.findFirst({
+        where: {
+          shopId: actor.shopId,
+          action: "ATTENDANCE_VOIDED",
+          after: { path: ["replacementBookingId"], equals: id },
+        },
+        select: { entityId: true },
+      })
+    : null;
   return {
     booking: { ...booking, customerName: clientName(booking.customer) },
+    manualAttendance: source
+      ? {
+          reason: timeline.find((e) => e.action === "EDIT_ATTENDANCE")?.reason ?? source.reason,
+          entitlementId: booking.entitlementLedgerEntries.find((e) => e.kind === "RESERVE")?.entitlementId,
+          replacementBookingId: replacement || null,
+          replacesBookingId: previous?.entityId ?? null,
+          archivedSession: archivedSession?.success ? archivedSession.data : null,
+        }
+      : null,
     timeline,
     rescheduledFrom:
       moves.find((m) => m.newBookingId === id)?.oldBookingId || null,
@@ -441,6 +490,7 @@ export async function coachRoster(token: string, id: string) {
       service: { select: { name: true } },
       location: { select: { name: true } },
       bookings: {
+        where: { voidedAt: null },
         select: {
           id: true,
           customerId: true,

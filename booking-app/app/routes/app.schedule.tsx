@@ -72,6 +72,15 @@ export async function action({ request }: ActionFunctionArgs) {
     }
     if (form.get("intent") === "update") {
       const session = await updateSession(actor, Object.fromEntries(form));
+      if (session.status === "COMPLETED") {
+        const when = DateTime.fromJSDate(session.startsAt, {
+          zone: session.timezone,
+        }).toFormat("ccc d LLL yyyy, h:mm a");
+        return {
+          completedId: session.id,
+          message: `Past session updated for ${when}. Credits and payments are unchanged.`,
+        };
+      }
       return {
         message: `Session updated. ${session.notifiedCustomers} student time-change email(s) queued. View session details for email status.`,
       };
@@ -161,7 +170,11 @@ export default function Schedule() {
     data.locations.find((location) => location.id === selected?.locationId)
       ?.timezone || data.timezone;
   const coachIds = selected?.coaches.map((x) => x.coachId) || [];
-  const editing = data.sessions.find((x) => x.id === editingId);
+  const requested = data.sessions.find((x) => x.id === editingId);
+  const editing =
+    requested?.status === "COMPLETED" && !requested.canCorrect
+      ? undefined
+      : requested;
   const editService = data.services.find((x) => x.id === editServiceId);
   const editCoachIds = editService?.coaches.map((x) => x.coachId) || [];
   const week = DateTime.fromISO(data.week, { zone: data.timezone });
@@ -265,7 +278,7 @@ export default function Schedule() {
           </div>
           <p className="muted">
             {past
-              ? "Save one class that has already ended. Completed sessions can’t be booked, edited or deleted."
+              ? "Save one class that has already ended. This session stays private. Open its details to edit or delete it."
               : "Save a future class as a draft, then publish it when ready."}
           </p>
           {readyServices.length === 0 && (
@@ -640,14 +653,23 @@ export default function Schedule() {
         )}
       </section>
 
+      {requested && !editing && (
+        <p className="panel" id="schedule-editor" role="status">
+          This session cannot currently be edited.{" "}
+          <Link to={`/app/schedule/${requested.id}`}>View session details</Link>
+        </p>
+      )}
       {editing && (
         <section className="panel schedule-editor" id="schedule-editor">
           <div className="schedule-calendar-head">
             <div>
-              <h2>Edit session</h2>
+              <h2>
+                {editing.canCorrect ? "Edit past session" : "Edit session"}
+              </h2>
               <p className="muted">
-                {editing.status} · {editing.occupied}/{editing.capacity} places
-                occupied
+                {editing.canCorrect
+                  ? "Choose a class that has already ended. It stays private and no emails will be sent."
+                  : `${editing.status} · ${editing.occupied}/${editing.capacity} places occupied`}
               </p>
             </div>
             <Status>{editing.status}</Status>
@@ -727,12 +749,17 @@ export default function Schedule() {
               </Field>
               <Field label="Capacity">
                 <input
+                  key={editing.canCorrect ? editServiceId : editing.id}
                   type="number"
                   name="capacity"
                   min={Math.max(1, editing.occupied)}
                   max="200"
                   required
-                  defaultValue={editing.capacity}
+                  defaultValue={
+                    !editing.canCorrect || editServiceId === editing.serviceId
+                      ? editing.capacity
+                      : editService?.capacity
+                  }
                 />
               </Field>
             </div>
@@ -745,11 +772,19 @@ export default function Schedule() {
               </button>
             </div>
           </Form>
-          {(editing.status === "DRAFT" ||
+          {(editing.canCorrect ||
+            editing.status === "DRAFT" ||
             new Date(editing.startsAt) > new Date()) && (
             <DeleteSessionForm
               key={`${editing.id}:${editing.version}`}
               name={editing.service.name}
+              pastStart={
+                editing.canCorrect
+                  ? localStart(editing.startsAt, editing.timezone).toFormat(
+                      "ccc d LLL yyyy, h:mm a",
+                    )
+                  : undefined
+              }
               id={editing.id}
               version={editing.version}
               busy={busy}

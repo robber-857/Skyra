@@ -4,11 +4,13 @@ import { Form } from "react-router";
 export function DeleteSessionForm({
   name,
   id,
+  pastStart,
   version,
   busy,
 }: {
   name: string;
   id?: string;
+  pastStart?: string;
   version: number;
   busy: boolean;
 }) {
@@ -48,8 +50,16 @@ export function DeleteSessionForm({
       </button>
       {confirming && (
         <div className="panel" role="group" aria-labelledby={headingId}>
-          <p id={headingId}><strong>Delete {name} from Weekly Schedule?</strong></p>
-          <p>This removes this session only. Bookings must be resolved and active checkout holds cleared before deletion.</p>
+          <p id={headingId}>
+            <strong>
+              Delete {name}{pastStart && ` on ${pastStart}`} from Weekly Schedule?
+            </strong>
+          </p>
+          <p>
+            {pastStart
+              ? "This removes only this past session. No credits or payments will change and no emails will be sent."
+              : "This removes this session only. Bookings must be resolved and active checkout holds cleared before deletion."}
+          </p>
           <div className="actions">
             <button ref={cancel} type="button" disabled={busy} onClick={dismiss}>
               Cancel

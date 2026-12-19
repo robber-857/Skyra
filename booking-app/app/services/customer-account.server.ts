@@ -52,7 +52,11 @@ export async function customerAccountData(actor: BookingActor, raw: unknown) {
   if (input.view === "passes") {
     return db.$transaction(
       async (tx) => {
-        const where = { shopId: shop.id, customerId: customer.id };
+        const where = {
+          shopId: shop.id,
+          customerId: customer.id,
+          voidedAt: null,
+        };
         const totalPasses = await tx.entitlement.count({ where });
         const numbered = input.page !== undefined;
         const pageSize = numbered ? 5 : 25;
@@ -63,14 +67,13 @@ export async function customerAccountData(actor: BookingActor, raw: unknown) {
           !(await tx.entitlement.findFirst({
             where: {
               id: input.cursor,
-              shopId: shop.id,
-              customerId: customer.id,
+              ...where,
             },
           }))
         )
           throw new DomainError("INVALID_CURSOR", "Choose a valid page.", 400);
         const rows = await tx.entitlement.findMany({
-          where: { shopId: shop.id, customerId: customer.id },
+          where,
           orderBy: [{ createdAt: "desc" }, { id: "desc" }],
           take: numbered ? 5 : 26,
           ...(numbered ? { skip: (page - 1) * 5 } : {}),
@@ -145,12 +148,18 @@ export async function customerAccountData(actor: BookingActor, raw: unknown) {
   if (
     input.cursor &&
     !(await db.booking.findFirst({
-      where: { id: input.cursor, shopId: shop.id, customerId: customer.id },
+      where: {
+        id: input.cursor,
+        shopId: shop.id,
+        customerId: customer.id,
+        voidedAt: null,
+      },
     }))
   )
     throw new DomainError("INVALID_CURSOR", "Choose a valid page.", 400);
   const rows = await db.booking.findMany({
     where: {
+      voidedAt: null,
       shopId: shop.id,
       customerId: customer.id,
       ...(input.view === "upcoming"

@@ -1,4 +1,5 @@
 import { purchaseUsageReport } from "./purchase-usage-report.server";
+import { cashPurchases } from "./cash-purchases.server";
 import { Prisma } from "@prisma/client";
 import { DateTime } from "luxon";
 import { z } from "zod";
@@ -66,28 +67,18 @@ export async function bookingReports(actor: Actor, raw: unknown) {
         range = reportDateRange(raw, shop.timezone, now);
       const customerId = range.customerId || null;
       const search = range.search;
-      // Cash grants predate this report: use their immutable recorded amount,
-      // never the current catalogue price or the number of remaining credits.
       const recordedPurchases = Prisma.sql`
         SELECT h."customerId", ch."priceCents" AS "amountCents",
           h."purchaseKind"='NEW_PASS' AS "isPass", r."createdAt"
         FROM "PaidBookingResult" r
         JOIN "BookingCheckout" ch ON ch.id=r."checkoutId" AND ch."shopId"=r."shopId"
         JOIN "BookingHold" h ON h.id=ch."holdId" AND h."shopId"=ch."shopId"
+        JOIN "ClassSession" cs ON cs.id=h."sessionId" AND cs."shopId"=h."shopId" AND cs."voidedAt" IS NULL
         WHERE r."shopId"=${shop.id}::uuid
         UNION ALL
-        SELECT e."customerId", cash."amountCents", e."passPlanId" IS NOT NULL AS "isPass", cash."createdAt"
-        FROM "Entitlement" e
-        JOIN LATERAL (
-          SELECT a."createdAt",
-            CASE WHEN a.after->>'amount' ~ '^[0-9]+([.][0-9]{1,2})?$'
-              THEN (a.after->>'amount')::numeric * 100 END AS "amountCents"
-          FROM "AuditLog" a
-          WHERE a."shopId"=e."shopId" AND a."entityId"=e.id::text
-            AND a.action='CASH_CREDITS_GRANTED'
-          ORDER BY a."createdAt", a.id LIMIT 1
-        ) cash ON cash."amountCents">0 AND cash."amountCents"<=10000000
-        WHERE e."shopId"=${shop.id}::uuid AND e."sourceSystem"='MANUAL_CASH'
+        SELECT "customerId", "amountCents", "passPlanId" IS NOT NULL AS "isPass", "recordedAt"
+        FROM (${cashPurchases(shop.id)}) cash
+        WHERE "amountCents">0 AND "amountCents"<=10000000
       `;
       const [
         states,
@@ -103,7 +94,9 @@ export async function bookingReports(actor: Actor, raw: unknown) {
           by: ["status"],
           where: {
             shopId: shop.id,
+            voidedAt: null,
             session: {
+              voidedAt: null,
               startsAt: { gte: range.start, lt: range.end },
               status: { not: "DRAFT" },
             },
@@ -113,6 +106,7 @@ export async function bookingReports(actor: Actor, raw: unknown) {
         tx.classSession.count({
           where: {
             shopId: shop.id,
+            voidedAt: null,
             startsAt: { gte: range.start, lt: range.end },
             status: { in: ["PUBLISHED", "COMPLETED"] },
           },
@@ -127,7 +121,17 @@ export async function bookingReports(actor: Actor, raw: unknown) {
             available: number;
             reserved: number;
           }[]
-        >`SELECT COUNT(*)::int AS passes, COUNT(DISTINCT b."customerId")::int AS customers, COALESCE(SUM(b.available),0)::float8 AS available, COALESCE(SUM(b.reserved),0)::float8 AS reserved FROM (SELECT e.id,e."customerId",SUM(l."availableDelta") AS available,SUM(l."reservedDelta") AS reserved FROM "Entitlement" e JOIN "EntitlementLedgerEntry" l ON l."entitlementId"=e.id AND l."shopId"=e."shopId" WHERE e."shopId"=${shop.id}::uuid AND e.status='ACTIVE' AND (e."expiresAt" IS NULL OR e."expiresAt">${now}) GROUP BY e.id,e."customerId" HAVING SUM(l."availableDelta")>0 OR SUM(l."reservedDelta")>0) b`,
+        >`SELECT COUNT(*)::int AS passes, COUNT(DISTINCT b."customerId")::int AS customers,
+          COALESCE(SUM(b.available),0)::float8 AS available, COALESCE(SUM(b.reserved),0)::float8 AS reserved
+        FROM (
+          SELECT e.id,e."customerId",SUM(l."availableDelta") AS available,SUM(l."reservedDelta") AS reserved
+          FROM "Entitlement" e
+          JOIN "EntitlementLedgerEntry" l ON l."entitlementId"=e.id AND l."shopId"=e."shopId"
+          WHERE e."shopId"=${shop.id}::uuid AND e.status='ACTIVE' AND e."voidedAt" IS NULL
+            AND (e."expiresAt" IS NULL OR e."expiresAt">${now})
+          GROUP BY e.id,e."customerId"
+          HAVING SUM(l."availableDelta")>0 OR SUM(l."reservedDelta")>0
+        ) b`,
         tx.webhookReceipt.count({
           where: {
             shopId: shop.id,
@@ -158,7 +162,28 @@ export async function bookingReports(actor: Actor, raw: unknown) {
             remaining: number;
             expiresAt: Date | null;
           }[]
-        >`SELECT e.id AS "entitlementId", c.id AS "customerId", COALESCE(NULLIF(TRIM(c."preferredName"), ''), NULLIF(TRIM(c."shopifyName"), ''), NULLIF(c.email, ''), 'Unnamed client') AS "customerName", COALESCE(p.name,s.name,'Class credit') AS "passName", e."grantedUnits"::int AS purchased, COALESCE(SUM(l."consumedDelta"),0)::int AS used, COALESCE(SUM(l."availableDelta"),0)::int AS available, COALESCE(SUM(l."reservedDelta"),0)::int AS reserved, COALESCE(SUM(l."availableDelta" + l."reservedDelta"),0)::int AS remaining, e."expiresAt" FROM "Entitlement" e JOIN "CustomerProfile" c ON c.id=e."customerId" AND c."shopId"=e."shopId" LEFT JOIN "PassPlan" p ON p.id=e."passPlanId" AND p."shopId"=e."shopId" LEFT JOIN "Service" s ON s.id=e."serviceId" AND s."shopId"=e."shopId" JOIN "EntitlementLedgerEntry" l ON l."entitlementId"=e.id AND l."shopId"=e."shopId" WHERE e."shopId"=${shop.id}::uuid AND e.status='ACTIVE' AND (e."expiresAt" IS NULL OR e."expiresAt">${now}) AND (${customerId}::uuid IS NULL OR c.id=${customerId}::uuid) AND (${search}='' OR strpos(lower(COALESCE(c."preferredName",'')), lower(${search}))>0 OR strpos(lower(COALESCE(c."shopifyName",'')), lower(${search}))>0 OR strpos(lower(COALESCE(c.email,'')), lower(${search}))>0) GROUP BY e.id,c.id,c."preferredName",p.name,s.name,e."grantedUnits",e."expiresAt" HAVING SUM(l."availableDelta" + l."reservedDelta")>0 ORDER BY e."expiresAt" ASC,e.id ASC`,
+        >`SELECT e.id AS "entitlementId", c.id AS "customerId",
+          COALESCE(NULLIF(TRIM(c."preferredName"), ''), NULLIF(TRIM(c."shopifyName"), ''), NULLIF(c.email, ''), 'Unnamed client') AS "customerName",
+          COALESCE(p.name,s.name,'Class credit') AS "passName",
+          COALESCE(cash.purchased,e."grantedUnits")::int AS purchased,
+          COALESCE(SUM(l."consumedDelta"),0)::int AS used, COALESCE(SUM(l."availableDelta"),0)::int AS available,
+          COALESCE(SUM(l."reservedDelta"),0)::int AS reserved,
+          COALESCE(SUM(l."availableDelta" + l."reservedDelta"),0)::int AS remaining, e."expiresAt"
+        FROM "Entitlement" e
+        JOIN "CustomerProfile" c ON c.id=e."customerId" AND c."shopId"=e."shopId"
+        LEFT JOIN (${cashPurchases(shop.id)}) cash ON cash.id=e.id
+        LEFT JOIN "PassPlan" p ON p.id=e."passPlanId" AND p."shopId"=e."shopId"
+        LEFT JOIN "Service" s ON s.id=e."serviceId" AND s."shopId"=e."shopId"
+        JOIN "EntitlementLedgerEntry" l ON l."entitlementId"=e.id AND l."shopId"=e."shopId"
+        WHERE e."shopId"=${shop.id}::uuid AND e.status='ACTIVE' AND e."voidedAt" IS NULL
+          AND (e."expiresAt" IS NULL OR e."expiresAt">${now})
+          AND (${customerId}::uuid IS NULL OR c.id=${customerId}::uuid)
+          AND (${search}='' OR strpos(lower(COALESCE(c."preferredName",'')), lower(${search}))>0
+            OR strpos(lower(COALESCE(c."shopifyName",'')), lower(${search}))>0
+            OR strpos(lower(COALESCE(c.email,'')), lower(${search}))>0)
+        GROUP BY e.id,c.id,cash.purchased,c."preferredName",p.name,s.name,e."grantedUnits",e."expiresAt"
+        HAVING SUM(l."availableDelta" + l."reservedDelta")>0
+        ORDER BY e."expiresAt" ASC,e.id ASC`,
         purchaseUsageReport(tx, shop.id, range, now),
       ]);
       const counts = Object.fromEntries(

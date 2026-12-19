@@ -72,13 +72,14 @@ export async function coachSchedule(token: string, raw: unknown) {
         where: {
           shopId: identity.shopId,
           coachId: identity.coachId,
+          voidedAt: null,
           startsAt: { gte: range.start, lt: range.end },
           status: { in: ["PUBLISHED", "CANCELLED", "COMPLETED"] },
         },
         include: {
           service: { select: { name: true } },
           location: { select: { name: true } },
-          bookings: { select: { status: true } },
+          bookings: { where: { voidedAt: null }, select: { status: true } },
           _count: {
             select: {
               holds: {

@@ -185,6 +185,7 @@ model ProductMapping {
 }
 
 model ClassSession {
+  voidedAt     DateTime?        @db.Timestamptz
   id           String           @id @default(uuid()) @db.Uuid
   shopId       String           @db.Uuid
   serviceId    String           @db.Uuid
@@ -391,6 +392,7 @@ model BookingCheckout {
 
 // Confirmed occupancy, linked to its immutable checkout and order source.
 model Booking {
+  voidedAt                 DateTime?                @db.Timestamptz
   customerComment          String                   @default("")
   id                       String                   @id @default(uuid()) @db.Uuid
   shopId                   String                   @db.Uuid
@@ -414,6 +416,7 @@ model Booking {
 }
 
 model Entitlement {
+  voidedAt          DateTime?                @db.Timestamptz
   revision          Int                      @default(0)
   id                String                   @id @default(uuid()) @db.Uuid
   shopId            String                   @db.Uuid

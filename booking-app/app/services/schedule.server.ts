@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import type { ClassSession, Prisma } from "@prisma/client";
 import { z } from "zod";
 import { DateTime } from "luxon";
 import db from "../db.server";
@@ -73,6 +74,54 @@ const updateInput = z.object({
   capacity: z.coerce.number().int().min(1).max(200),
   version: z.coerce.number().int().positive(),
 });
+
+// COMPLETED can also mean an ordinary historical session. Only the manual
+// creation audit, scoped to this shop, identifies a correctable backfill.
+export async function backfilledSessionIds(
+  tx: Prisma.TransactionClient,
+  shopId: string,
+  sessions: Pick<ClassSession, "id" | "status" | "endsAt">[],
+) {
+  const now = new Date();
+  const ids = sessions
+    .filter((s) => s.status === "COMPLETED" && s.endsAt <= now)
+    .map((s) => s.id);
+  if (!ids.length) return new Set<string>();
+  const entries = await tx.auditLog.findMany({
+    where: { shopId, action: "SESSION_BACKFILLED", entityId: { in: ids } },
+    select: { entityId: true },
+  });
+  return new Set(entries.map((entry) => entry.entityId));
+}
+
+async function lockSession(
+  tx: Prisma.TransactionClient,
+  shopId: string,
+  id: string,
+) {
+  await tx.$queryRaw`SELECT id FROM "ClassSession" WHERE "shopId" = ${shopId}::uuid AND id = ${id}::uuid FOR UPDATE`;
+}
+
+async function assertNoBookings(
+  tx: Prisma.TransactionClient,
+  shopId: string,
+  sessionId: string,
+  backfilled: boolean,
+) {
+  const booking = await tx.booking.findFirst({
+    where: { shopId, sessionId, status: { not: "CANCELLED" }, voidedAt: null },
+    select: { id: true },
+  });
+  if (booking)
+    throw new DomainError(
+      "HAS_BOOKINGS",
+      backfilled
+        ? "Open View booking in the session details and remove each attendance before editing or deleting this past session."
+        : "This session has bookings or attendance records. Resolve its bookings before deleting it.",
+      409,
+    );
+}
+
 export async function addSessions(actor: Actor, raw: unknown) {
   requireOperations(actor);
   const input = slotInput.parse(raw);
@@ -221,8 +270,9 @@ export async function updateSession(actor: Actor, raw: unknown) {
   return db.$transaction(async (tx) => {
     await lockShop(tx, actor.shopId);
     await lockSessionMail(tx, input.id);
+    await lockSession(tx, actor.shopId, input.id);
     const current = await tx.classSession.findFirst({
-      where: { id: input.id, shopId: actor.shopId },
+      where: { id: input.id, shopId: actor.shopId, voidedAt: null },
       include: {
         bookings: { where: { status: "CONFIRMED" }, select: { id: true } },
         holds: {
@@ -232,19 +282,26 @@ export async function updateSession(actor: Actor, raw: unknown) {
       },
     });
     if (!current) throw new DomainError("NOT_FOUND", "Session not found.", 404);
-    if (!["DRAFT", "PUBLISHED"].includes(current.status))
+    const backfilled = (
+      await backfilledSessionIds(tx, actor.shopId, [current])
+    ).has(current.id);
+    if (!backfilled && !["DRAFT", "PUBLISHED"].includes(current.status))
       throw new DomainError(
         "NOT_EDITABLE",
-        "Only future draft or published sessions can be edited.",
+        "Only upcoming or manually recorded past sessions can be edited.",
       );
-    if (current.startsAt <= new Date())
-      throw new DomainError("PAST_SESSION", "Past sessions cannot be edited.");
+    if (!backfilled && current.startsAt <= new Date())
+      throw new DomainError(
+        "PAST_SESSION",
+        "This past session cannot be edited.",
+      );
     if (current.version !== input.version)
       throw new DomainError(
         "CONFLICT",
         "This session changed in another window. Refresh and try again.",
         409,
       );
+    if (backfilled) await assertNoBookings(tx, actor.shopId, current.id, true);
     if (current.holds.length > 0)
       throw new DomainError(
         "ACTIVE_HOLDS",
@@ -292,12 +349,17 @@ export async function updateSession(actor: Actor, raw: unknown) {
     assertScheduleStart(startsAt, zone);
     if (current.status === "PUBLISHED")
       requireServicePrice(service.requestedPriceCents);
-    if (startsAt <= new Date())
+    if (!backfilled && startsAt <= new Date())
       throw new DomainError(
         "PAST_SESSION",
         "Sessions must start in the future.",
       );
     const endsAt = new Date(startsAt.getTime() + service.durationMin * 60000);
+    if (backfilled && endsAt > new Date())
+      throw new DomainError(
+        "CLASS_NOT_ENDED",
+        "The corrected session must have already ended.",
+      );
     const busyStartsAt = new Date(
       startsAt.getTime() - assignment.coach.bufferBeforeMin * 60000,
     );
@@ -308,7 +370,11 @@ export async function updateSession(actor: Actor, raw: unknown) {
       where: {
         id: { not: current.id },
         shopId: actor.shopId,
-        status: { in: ["DRAFT", "PUBLISHED"] },
+        status: {
+          in: backfilled
+            ? ["DRAFT", "PUBLISHED", "COMPLETED"]
+            : ["DRAFT", "PUBLISHED"],
+        },
         OR: [
           {
             coachId: input.coachId,
@@ -358,7 +424,14 @@ export async function updateSession(actor: Actor, raw: unknown) {
     const saved = await tx.classSession.findUniqueOrThrow({
       where: { id: current.id },
     });
-    await audit(tx, actor, "SESSION_UPDATED", current.id, current, saved);
+    await audit(
+      tx,
+      actor,
+      backfilled ? "SESSION_BACKFILL_UPDATED" : "SESSION_UPDATED",
+      current.id,
+      current,
+      saved,
+    );
     const notifiedCustomers =
       current.status === "PUBLISHED" && timeChanged(current, saved)
         ? await enqueueSessionTimeChange(
@@ -457,9 +530,9 @@ export async function removeSession(actor: Actor, raw: unknown) {
     .parse(raw);
   return db.$transaction(async (tx) => {
     await lockShop(tx, actor.shopId);
-    await tx.$queryRaw`SELECT id FROM "ClassSession" WHERE "shopId" = ${actor.shopId}::uuid AND id = ${id}::uuid FOR UPDATE`;
+    await lockSession(tx, actor.shopId, id);
     const session = await tx.classSession.findFirst({
-      where: { id, shopId: actor.shopId },
+      where: { id, shopId: actor.shopId, voidedAt: null },
     });
     if (!session) throw new DomainError("NOT_FOUND", "Session not found.", 404);
     if (session.version !== version)
@@ -468,26 +541,17 @@ export async function removeSession(actor: Actor, raw: unknown) {
         "This session changed in another window. Refresh and try again.",
         409,
       );
-    if (!["DRAFT", "PUBLISHED"].includes(session.status))
+    const backfilled = (
+      await backfilledSessionIds(tx, actor.shopId, [session])
+    ).has(id);
+    if (!backfilled && !["DRAFT", "PUBLISHED"].includes(session.status))
       throw new DomainError("NOT_REMOVABLE", "This session cannot be deleted.");
     if (session.status === "PUBLISHED" && session.startsAt <= new Date())
       throw new DomainError(
         "PAST_SESSION",
         "Past published sessions cannot be deleted.",
       );
-    const bookings = await tx.booking.count({
-      where: {
-        shopId: actor.shopId,
-        sessionId: id,
-        status: { in: ["CONFIRMED", "ATTENDED", "NO_SHOW", "LATE_CANCEL"] },
-      },
-    });
-    if (bookings)
-      throw new DomainError(
-        "HAS_BOOKINGS",
-        "This session has bookings or attendance records. Resolve its bookings before deleting it.",
-        409,
-      );
+    await assertNoBookings(tx, actor.shopId, id, backfilled);
     const holds = await tx.bookingHold.count({
       where: {
         shopId: actor.shopId,
@@ -502,10 +566,16 @@ export async function removeSession(actor: Actor, raw: unknown) {
         "This session has an active checkout hold. Try again after the hold expires.",
         409,
       );
-    await tx.classSession.update({
-      where: { id },
-      data: { status: "CANCELLED", version: { increment: 1 } },
+    const removed = await tx.classSession.update({
+      where: { id, shopId: actor.shopId, version },
+      data: {
+        status: "CANCELLED",
+        ...(backfilled && { voidedAt: new Date() }),
+        version: { increment: 1 },
+      },
     });
+    if (backfilled)
+      return audit(tx, actor, "SESSION_BACKFILL_DELETED", id, session, removed);
     await audit(
       tx,
       actor,
@@ -524,13 +594,14 @@ export async function scheduleData(shopId: string, day: string) {
       shopId,
       startsAt: { gte: range.start, lt: range.end },
       status: { not: "CANCELLED" },
+      voidedAt: null,
     },
     include: {
       service: true,
       coach: true,
       location: true,
       bookings: {
-        where: { status: { in: ["CONFIRMED", "ATTENDED", "NO_SHOW"] } },
+        where: { status: { not: "CANCELLED" }, voidedAt: null },
         select: { status: true },
       },
       holds: {
@@ -540,9 +611,12 @@ export async function scheduleData(shopId: string, day: string) {
     },
     orderBy: { startsAt: "asc" },
   });
+  const backfills = await backfilledSessionIds(db, shopId, rows);
   const sessions = rows.map(({ bookings, holds, ...session }) => ({
     ...session,
-    enrolled: bookings.length,
+    canCorrect:
+      backfills.has(session.id) && bookings.length === 0 && holds.length === 0,
+    enrolled: bookings.filter((b) => b.status !== "LATE_CANCEL").length,
     occupied:
       bookings.filter((b) => b.status === "CONFIRMED").length + holds.length,
   }));

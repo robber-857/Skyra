@@ -287,6 +287,16 @@ select:focus-visible {
 .booking-action-form button {
   justify-self: start;
 }
+.cash-correction-links { margin: 4px 0 12px; gap: 18px; }
+.cash-correction-links a { padding: 9px 0; font-weight: 600; }
+.cash-correction-links .delete-cash { color: #a02d23; }
+.cash-correction { max-width: 760px; overflow-wrap: anywhere; }
+.cash-owner-search summary { cursor: pointer; font-weight: 600; padding: 8px 0; }
+.cash-owner-search .actions { align-items: end; }
+.cash-correction .actions { margin-top: 6px; }
+.cash-effect { background: #f3f6f4; padding: 16px; border-radius: 8px; }
+.cash-effect p { margin: 6px 0 0; }
+#attendance-correction summary { cursor: pointer; padding: 12px 0; font-weight: 600; }
 .report-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));

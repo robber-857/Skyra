@@ -257,6 +257,7 @@ export async function processPaidBookingEvent(
             shopId: event.shopId,
             customerId: hold.customerId,
             id: { not: entitlement.id },
+            voidedAt: null,
             status: { not: "PENDING" },
           },
         });

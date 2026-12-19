@@ -4,6 +4,7 @@ import { requireOperations, type Actor } from "./authorization";
 import { DomainError } from "../lib/errors.server";
 import { databaseNow } from "./booking.server";
 import { clientName } from "./client-identity";
+import { recordedCashTerms } from "./cash-terms.server";
 
 const query = z
   .object({
@@ -74,7 +75,11 @@ export async function adminClients(actor: Actor, raw: unknown) {
             },
           },
           createdAt: true,
-          _count: { select: { bookings: { where: { shopId: shop.id } } } },
+          _count: {
+            select: {
+              bookings: { where: { shopId: shop.id, voidedAt: null } },
+            },
+          },
         },
       });
       const balances = await tx.entitlementLedgerEntry.groupBy({
@@ -203,7 +208,7 @@ export async function adminClientDetail(
         },
         orderBy: [{ createdAt: "asc" }, { id: "asc" }],
       });
-      const where = { shopId: shop.id, customerId: id };
+      const where = { shopId: shop.id, customerId: id, voidedAt: null };
       const total = await tx.entitlement.count({ where }),
         pages = Math.max(1, Math.ceil(total / 5)),
         page = Math.min(input.passPage, pages);
@@ -217,18 +222,11 @@ export async function adminClientDetail(
           service: { select: { name: true } },
         },
       });
-      const cashGrants = await tx.auditLog.findMany({
-        where: {
-          shopId: shop.id,
-          entityId: {
-            in: passes
-              .filter((p) => p.sourceSystem === "MANUAL_CASH")
-              .map((p) => p.id),
-          },
-          action: "CASH_CREDITS_GRANTED",
-        },
-        select: { entityId: true, after: true },
-      });
+      const cashGrants = await recordedCashTerms(
+        tx,
+        shop.id,
+        passes.filter((p) => p.sourceSystem === "MANUAL_CASH").map((p) => p.id),
+      );
       const ledger = await tx.entitlementLedgerEntry.groupBy({
         by: ["entitlementId"],
         where: {
@@ -260,6 +258,15 @@ export async function adminClientDetail(
             },
           },
         },
+      });
+      const manualBookings = await tx.bookingChange.findMany({
+        where: {
+          shopId: shop.id,
+          actorKind: "STAFF",
+          action: "BACKFILL_ATTENDANCE",
+          bookingId: { in: bookings.map((b) => b.id) },
+        },
+        select: { bookingId: true },
       });
       return {
         client: {
@@ -302,15 +309,15 @@ export async function adminClientDetail(
           const available = sum?.availableDelta || 0,
             reserved = sum?.reservedDelta || 0,
             used = sum?.consumedDelta || 0;
-          const cashRecord = cashGrants.find((g) => g.entityId === p.id)
-            ?.after as { amount?: string; reason?: string } | undefined;
+          const cashRecord = cashGrants.get(p.id);
           return {
             sourceSystem: p.sourceSystem,
             cashAmount: cashRecord?.amount ?? null,
             cashReason: cashRecord?.reason ?? null,
+            cashRecordedAt: cashRecord?.recordedAt ?? null,
             id: p.id,
             name: p.passPlan?.name || p.service?.name || "Class credit",
-            granted: p.grantedUnits,
+            granted: cashRecord?.units ?? p.grantedUnits,
             available,
             reserved,
             used,
@@ -337,6 +344,9 @@ export async function adminClientDetail(
         bookingCount,
         bookings: bookings.map((b) => ({
           id: b.id,
+          manualAttendance:
+            ["ATTENDED", "NO_SHOW"].includes(b.status) &&
+            manualBookings.some((m) => m.bookingId === b.id),
           status: b.status,
           checkedIn: !!b.checkedInAt,
           comment: b.customerComment,

@@ -240,6 +240,8 @@ export async function eligibleEntitlements(
     sessionStartsAt: Date;
     now: Date;
     forAttendanceBackfill?: boolean;
+    // Preview only. Writes must restore the original before checking eligibility.
+    previewReturnedCreditId?: string;
   },
 ) {
   const entitlements = await tx.entitlement.findMany({
@@ -298,6 +300,14 @@ export async function eligibleEntitlements(
       }),
       { availableUnits: 0, reservedUnits: 0, consumedUnits: 0 },
     );
+    if (
+      input.forAttendanceBackfill &&
+      input.previewReturnedCreditId === entitlement.id &&
+      balance.consumedUnits > 0
+    ) {
+      balance.availableUnits++;
+      balance.consumedUnits--;
+    }
     return balance.availableUnits > 0
       ? [
           {
@@ -333,6 +343,7 @@ export async function introOfferEligible(
         shopId,
         customerId,
         status: { in: ["ACTIVE", "EXPIRED", "REVOKED"] },
+        voidedAt: null,
       },
     }),
     tx.booking.count({
